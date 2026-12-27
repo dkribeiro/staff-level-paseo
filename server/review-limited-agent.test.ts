@@ -170,7 +170,7 @@ test("says whether the agent of an Accept asks before it changes something", asy
     [true, true, false, false, false, false, false]);
 });
 
-test("says for every provider, before it is chosen, what the plugin's agents could do there without asking", async () => {
+test("says for every provider, before it is chosen, what the plugin's own agents could do there without asking", async () => {
   const profiles = {
     claude: { command: ["/opt/bin/claude"] },
     work: { extends: "codex" },

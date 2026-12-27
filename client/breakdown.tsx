@@ -6,7 +6,7 @@ import { readSpendRpc } from "../shared/spend";
 import { compact, usdWithCents } from "../shared/format";
 import { modelName } from "../shared/model-name";
 import { useProviders } from "./setup-data";
-import { errorText, providerName } from "./setup-view";
+import { errorText, usageName } from "./setup-view";
 import { ActivityText, AgentList, fresh, PacingSection, Section, ToolTable, UsageTable } from "./spend";
 import { checkText, subagentName } from "./spend-view";
 
@@ -35,14 +35,14 @@ export function TokenUsageView({ theme, layout }: PluginScreenProps) {
   const total = data ? fresh(data.totals) : 0;
   const providerRows = (data?.byProvider ?? []).map(({ provider, inPaseo, tokens }) => ({
     id: `${inPaseo}:${provider}`,
-    label: `${providerName(providers, provider)}${inPaseo ? "" : " (no Paseo agent)"}`,
+    label: `${usageName(providers, provider)}${inPaseo ? "" : " (no Paseo agent)"}`,
     tokens,
   }));
   const modelRows = (data?.byModel ?? []).map(({ label, tokens }) => ({ id: label, label: modelName(providers, label), tokens }));
   const subagentRows = (data?.subagentCalls ?? []).map((row) => ({ ...row, id: row.name, name: subagentName(providers, row.name) }));
   const agentRows = (data?.agents ?? []).map((row) => ({
     ...row,
-    provider: providerName(providers, row.provider),
+    provider: usageName(providers, row.provider),
     models: row.models.map((model) => modelName(providers, model)),
   }));
 

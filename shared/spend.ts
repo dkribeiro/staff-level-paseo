@@ -117,7 +117,12 @@ export const tokenSummarySchema = z.object({
   status: z.enum(["scanning", "failed", "ready"]),
   periods: z.array(z.object({ id: z.string(), label: z.string(), tokens: z.number() })),
   /** The longest period, by provider. */
-  providers: z.array(z.object({ label: z.string(), tokens: z.number() })),
+  providers: z.array(z.object({
+    /** The account's id, as the breakdown's rows have it. */
+    provider: z.string(),
+    label: z.string(),
+    tokens: z.number(),
+  })),
   topModel: z.string().nullable(),
   notCounted: z.array(z.string()),
 });

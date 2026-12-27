@@ -29,7 +29,7 @@ function timeLabel(value: string | null): string {
   return new Date(value).toLocaleString([], {
     month: "short",
     day: "numeric",
-    hour: "2-digit",
+    hour: "numeric",
     minute: "2-digit",
   });
 }

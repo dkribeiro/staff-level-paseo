@@ -2,14 +2,15 @@ import { SettingsCard, SettingsRow, SettingsSection } from "@getpaseo/plugin/cli
 import type { SetupSnapshot } from "../shared/features";
 import { useSkip } from "./setup-data";
 import { Button, Failure, type Theme } from "./setup-ui";
+import { homePath } from "./setup-view";
 
 /** The questions without an answer. The controls that answer them are further down on the form. */
-export function OpenStep({ theme, open }: { theme: Theme; open: SetupSnapshot["open"] }) {
+export function OpenStep({ theme, open, home }: { theme: Theme; open: SetupSnapshot["open"]; home: string }) {
   const skip = useSkip();
   return (
     <SettingsSection title="Still open">
       <SettingsCard>
-        {open.map(({ id, title }) => (
+        {open.map(({ id, title }) => ({ id, title: homePath(title, home) })).map(({ id, title }) => (
           <SettingsRow key={id} label={title}>
             <Button
               theme={theme}

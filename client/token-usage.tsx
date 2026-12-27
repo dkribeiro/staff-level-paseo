@@ -7,7 +7,7 @@ import { modelName } from "../shared/model-name";
 import { readTokenSummaryRpc, type TokenSummary } from "../shared/spend";
 import { TokenUsageView } from "./breakdown";
 import { useProviders } from "./setup-data";
-import { errorText, providerName } from "./setup-view";
+import { errorText, providerName, usageName } from "./setup-view";
 
 const SCREEN_ID = "breakdown";
 const TITLE = "Token usage";
@@ -50,7 +50,7 @@ function Summary({ summary, theme }: { summary: TokenSummary; theme: Theme }) {
       <View style={{ height: 1, backgroundColor: theme.colors.border }} />
       <View style={{ gap: 4 }}>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Last 30 days by provider</Text>
-        {summary.providers.map(({ label, tokens }) => <Row key={label} label={providerName(providers, label)} value={compact(tokens)} theme={theme} />)}
+        {summary.providers.map(({ provider, tokens }) => <Row key={provider} label={usageName(providers, provider)} value={compact(tokens)} theme={theme} />)}
         {summary.topModel !== null ? <Row label="Top model" value={modelName(providers, summary.topModel)} theme={theme} /> : null}
         {summary.notCounted.length > 0 ? <Row label="Not counted" value={summary.notCounted.map((name) => providerName(providers, name)).join(", ")} theme={theme} /> : null}
       </View>

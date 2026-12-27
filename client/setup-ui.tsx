@@ -11,10 +11,6 @@ export const REVIEW_SCREEN_ID = "review";
 /** A screen says here whether it is compact, so that its buttons are tall enough to touch. */
 export const CompactContext = createContext(false);
 
-export function dateLabel(value: string): string {
-  return new Date(value).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-}
-
 interface ButtonProps {
   label: string;
   /** Says which thing the button acts on, where the label alone does not. */

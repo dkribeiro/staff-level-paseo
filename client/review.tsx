@@ -19,14 +19,13 @@ import {
   Button,
   Buttons,
   CompactContext,
-  dateLabel,
   Failure,
   Note,
   REVIEW_SCREEN_ID,
   SETUP_SCREEN_ID,
   type Theme,
 } from "./setup-ui";
-import { shortPath } from "./setup-view";
+import { dateLabel, shortPath } from "./setup-view";
 
 const TITLE = "Weekly review";
 const ICON = "CalendarCheck";
@@ -226,7 +225,7 @@ function ReviewScreen({ theme, layout, navigation, openScreen }: PluginScreenPro
             {hasModel ? null : (
               <Card theme={theme} title="No model chosen">
                 <Text style={{ color: theme.colors.foreground }}>
-                  Nothing runs until you choose a model for the plugin's agents. The weekly review uses your plan.
+                  Nothing runs until you choose a model for the plugin's own agents. The weekly review uses your plan.
                 </Text>
                 <Buttons>
                   <Button theme={theme} primary label="Open setup" onPress={toSetup} />

@@ -249,6 +249,7 @@ function setupOver(f: Awaited<ReturnType<typeof fixture>>, installer: SkillInsta
     skills: installer,
     superpowers: { status: async () => ({ installed: false, foundIn: [], targets: [], unchecked: [], installs: [] }), install: async () => assert.fail() },
     superpowersBenefits: "",
+    home: "/home/ana",
     firstLines: { status: async () => assert.fail() },
     projects: async () => [],
     helperSupport: async () => [],

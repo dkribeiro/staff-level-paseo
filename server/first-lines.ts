@@ -257,7 +257,7 @@ export class FirstLines {
         this.handled.delete(agent.id);
         if (files.some((path) => !handled?.has(join(root, path)) && stateAt(join(root, path)) === "missing")) {
           if (!handled) await delay(CANCEL_NEWS_MS);
-          if (!handled && !this.canceled.has(agent.id)) throw new Error("The agent ended without writing a line. Try again, or choose another model for the plugin's agents.");
+          if (!handled && !this.canceled.has(agent.id)) throw new Error("The agent ended without writing a line. Try again, or choose another model for the plugin's own agents.");
           // An agent that the user stopped has files left, and then nothing goes on without the user.
           return;
         }

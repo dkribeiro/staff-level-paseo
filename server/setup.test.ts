@@ -31,6 +31,7 @@ async function setup(t: TestContext, changes: Partial<SetupDeps> = {}) {
     },
     superpowers: { status: async () => notThere, install: async () => there },
     superpowersBenefits: "good for you",
+    home: "/home/ana",
     firstLines: { status: async (folder) => ({ folder, git: true, total: 3, missing: 1, running: false, error: null }) },
     projects: async () => [],
     helperSupport: async () => [{ provider: "good", note: null }, { provider: "free", note: "may run commands" }],
@@ -158,6 +159,11 @@ const quiet: Partial<SetupDeps> = {
   skills: { status: async () => [skill("a", "installed")], install: async ({ name, folder }) => skill(name, "installed", folder) },
   superpowers: { status: async () => there, install: async () => there },
 };
+test("the snapshot names the home folder, so that the screen can write it as ~", async (t) => {
+  const { open } = await setup(t);
+  assert.equal((await open().read()).home, "/home/ana");
+});
+
 const openIds = async (setup: Setup) => (await setup.read()).open.map(({ id }) => id);
 
 test("each start of the plugin asks the user once, until the setup is complete; looking at the screen is no answer", async (t) => {
@@ -462,7 +468,7 @@ test("a notice that hangs does not hold the start", async (t) => {
   await open().start();
 });
 
-test("before a helper is chosen, the screen gets what the plugin's agents could do on each provider", async (t) => {
+test("before a helper is chosen, the screen gets what the plugin's own agents could do on each provider", async (t) => {
   const { open } = await setup(t);
   assert.deepEqual((await open().read()).helperSupport, [{ provider: "good", note: null }, { provider: "free", note: "may run commands" }]);
   const failing = await setup(t, { helperSupport: async () => { throw new Error("offline"); } });

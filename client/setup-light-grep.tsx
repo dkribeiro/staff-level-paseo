@@ -4,7 +4,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { writeFirstLinesRpc, type Features, type FirstLinesStatus } from "../shared/features";
 import { useRefreshSetup, useSaveSetup } from "./setup-data";
 import { Button, Failure, Note, type Theme } from "./setup-ui";
-import { firstLinesText, offersWrite, projectRows, shortPath, writeBlocker } from "./setup-view";
+import { firstLinesText, offersWrite, homePath, projectRows, shortPath, writeBlocker } from "./setup-view";
 
 const EXPLANATION = "Each Markdown file starts with a line that says when to read it, and agents list those lines instead of opening every file. When an agent searches, it gets only that first line of a Markdown file. It adds --full to the search when it needs the rest.";
 
@@ -12,9 +12,10 @@ interface Props {
   theme: Theme;
   features: Pick<Features, "helper" | "lightGrep">;
   firstLines: FirstLinesStatus[];
+  home: string;
 }
 
-function Projects({ theme, features, firstLines }: Props) {
+function Projects({ theme, features, firstLines, home }: Props) {
   const paseo = usePaseo();
   const projects = useQuery({
     queryKey: ["staff-level-paseo", "projects"],
@@ -42,10 +43,10 @@ function Projects({ theme, features, firstLines }: Props) {
       <SettingsCard>
         <SettingsRow
           label={rows.length === 0 ? "Paseo has no projects yet" : "Your projects"}
-          hint={features.helper ? writing : `${writing} Choose a model for the plugin's agents first.`}
+          hint={features.helper ? writing : `${writing} Choose a model for the plugin's own agents first.`}
         />
         {rows.map((row) => (
-          <SettingsRow key={row.id} label={row.name} hint={`${shortPath(row.folder, 3)}\n${firstLinesText(row.status)}`}>
+          <SettingsRow key={row.id} label={row.name} hint={`${shortPath(homePath(row.folder, home), 3)}\n${firstLinesText(row.status)}`}>
             {offersWrite(row.status) ? (
               <Button
                 theme={theme}

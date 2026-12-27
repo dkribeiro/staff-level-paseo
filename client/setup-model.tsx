@@ -3,8 +3,8 @@ import { useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import type { Features, Helper, HelperSupport } from "../shared/features";
 import { useProviders, useSaveSetup } from "./setup-data";
-import { dateLabel, Failure, type Theme } from "./setup-ui";
-import { draftOf, helperFromDraft, helperNote, helperText, modelNote, modelsOf, providerChoices, sameHelper } from "./setup-view";
+import { Failure, type Theme } from "./setup-ui";
+import { choiceBlocker, dateLabel, draftOf, helperFromDraft, helperNote, helperText, modelNote, modelsOf, providerChoices, sameHelper } from "./setup-view";
 
 // A select needs a value for "not chosen" and another for the model's own default effort.
 const NOT_CHOSEN = "";
@@ -15,11 +15,12 @@ export function useModelDraft(helper: Helper | null) {
   const providers = useProviders();
   const [draft, setDraft] = useState(() => draftOf(helper));
   const entry = providerChoices(providers.data ?? []).find(({ value }) => value === draft.provider)?.entry;
-  const chosen = helperFromDraft(draft, modelsOf(entry).find(({ id }) => id === draft.model));
-  return { providers, draft, setDraft, chosen };
+  const definition = modelsOf(entry).find(({ id }) => id === draft.model);
+  const chosen = helperFromDraft(draft, definition);
+  return { providers, draft, setDraft, chosen, blocker: choiceBlocker(draft, definition) };
 }
 
-interface ModelRowsProps extends Omit<ReturnType<typeof useModelDraft>, "chosen"> {
+interface ModelRowsProps extends Omit<ReturnType<typeof useModelDraft>, "chosen" | "blocker"> {
   theme: Theme;
   support: HelperSupport[];
   /** The heading over what an agent can do on the provider. */
@@ -94,10 +95,10 @@ interface ModelStepProps {
 export function ModelStep({ theme, features, support }: ModelStepProps) {
   const { helper } = features;
   const save = useSaveSetup();
-  const { chosen, ...draft } = useModelDraft(helper);
+  const { chosen, blocker, ...draft } = useModelDraft(helper);
   const { providers } = draft;
   return (
-    <SettingsSection title="Model for the plugin's agents">
+    <SettingsSection title="Model for the plugin's own agents">
       <SettingsCard>
         <View style={{ padding: 16, gap: 6 }}>
           <Text style={{ color: theme.colors.foreground }}>
@@ -115,6 +116,7 @@ export function ModelStep({ theme, features, support }: ModelStepProps) {
         })}
         <SettingsAction
           label="Use this model"
+          hint={blocker ?? undefined}
           actionLabel={chosen && sameHelper(helper, chosen) ? "Saved" : "Save"}
           disabled={!chosen || sameHelper(helper, chosen) || save.isPending}
           onPress={() => chosen && save.mutate({ helper: chosen })}

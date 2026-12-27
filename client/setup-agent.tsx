@@ -21,7 +21,7 @@ interface AgentStepProps {
 /** Offers the setup in a chat. Nothing starts before the press. */
 export function AgentStep({ theme, agent, done, helper, support, openChat }: AgentStepProps) {
   const start = useStartSetupAgent();
-  const { chosen, ...draft } = useModelDraft(helper);
+  const { chosen, blocker, ...draft } = useModelDraft(helper);
   const atWork = agent?.state === "active";
   if (done && !agent) return null;
   return (
@@ -55,6 +55,7 @@ export function AgentStep({ theme, agent, done, helper, support, openChat }: Age
           })}
           <SettingsAction
             label="Ask me the questions"
+            hint={blocker ?? undefined}
             actionLabel={start.isPending ? "Starting…" : "Set up with an agent"}
             disabled={!chosen || start.isPending}
             onPress={() => chosen && start.mutate(chosen, { onSuccess: ({ agentId }) => openChat(agentId) })}

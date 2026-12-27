@@ -13,6 +13,10 @@ import {
   liteModel,
   offersWrite,
   providerName,
+  choiceBlocker,
+  dateLabel,
+  homePath,
+  usageName,
   ruleParts,
   sameHelper,
   shortPath,
@@ -212,7 +216,7 @@ test("a schedule says when it runs next, or that it is paused", () => {
 });
 
 test("the weekly review is on by default and waits for a model", () => {
-  assert.match(reviewSwitch({ helper: null, review: { enabled: true } }), /starts when you choose a model/);
+  assert.match(reviewSwitch({ helper: null, review: { enabled: true } }), /runs only once a model is chosen/);
   assert.match(reviewSwitch({ helper, review: { enabled: true } }), /^Once a week/);
   assert.match(reviewSwitch({ helper: null, review: { enabled: false } }), /^Off/);
 });
@@ -224,11 +228,11 @@ test("beside the model choice, the weekly review and the plan usage are announce
   const late = Date.parse("2026-12-20T00:00:00.000Z");
   assert.equal(
     modelNote(features, soon, date),
-    "Choosing a model also starts the weekly review, which uses your plan. The first one runs on <2026-12-08>.",
+    "Once you choose a model, the weekly review runs on it and uses your plan. The first run is due <2026-12-08>.",
   );
   assert.equal(
     modelNote(features, late, date),
-    "Choosing a model also starts the weekly review, which uses your plan. A week has passed since you installed, so the first one runs within the hour.",
+    "Once you choose a model, the weekly review runs on it and uses your plan. A week has passed since you installed, so the first run is within the hour.",
   );
   assert.equal(modelNote({ ...features, helper }, late, date), "The weekly review runs on this model and uses your plan.");
   assert.equal(
@@ -356,4 +360,33 @@ test("the daemon connection is not claimed while the last read failed", () => {
   assert.equal(connectionText(false, null), "Disconnected");
   assert.equal(connectionText(true, new Error("No answer.")), "Unknown");
   assert.equal(connectionText(false, new Error("No answer.")), "Unknown");
+});
+
+test("a usage row has Paseo's name for the account, else a proper one", () => {
+  assert.equal(usageName([{ provider: "claude", label: "Claude Code", enabled: true, status: "ready" }], "claude"), "Claude Code");
+  assert.equal(usageName([], "google"), "Google");
+});
+
+test("the home folder is written as ~, in a path and in a sentence", () => {
+  assert.equal(homePath("/Users/ana/.claude/skills", "/Users/ana"), "~/.claude/skills");
+  assert.equal(homePath("/Users/ana", "/Users/ana"), "~");
+  assert.equal(homePath("Skill a in /Users/ana/.agents/skills", "/Users/ana"), "Skill a in ~/.agents/skills");
+  assert.equal(homePath("C:\\Users\\ana\\code", "C:\\Users\\ana"), "~\\code");
+  assert.equal(homePath("/Users/anabel/code", "/Users/ana"), "/Users/anabel/code");
+  assert.equal(homePath("/srv/code", ""), "/srv/code");
+});
+
+test("a button that waits for a model choice says what is missing", () => {
+  const plain = { id: "m", label: "M" };
+  const withEffort = { id: "m", label: "M", thinkingOptions: [{ id: "low", label: "Low" }] };
+  assert.equal(choiceBlocker({ provider: "", model: "", effort: null }, undefined), "Choose a provider and a model first.");
+  assert.equal(choiceBlocker({ provider: "p", model: "", effort: null }, undefined), "Choose a model first.");
+  assert.equal(choiceBlocker({ provider: "p", model: "m", effort: null }, withEffort), "Choose an effort first.");
+  assert.equal(choiceBlocker({ provider: "p", model: "m", effort: "" }, withEffort), null);
+  assert.equal(choiceBlocker({ provider: "p", model: "m", effort: null }, plain), null);
+});
+
+test("a date has the hour without a leading zero, as the usage screen writes it", () => {
+  const value = new Date(2026, 0, 3, 7, 18).toISOString();
+  assert.equal(dateLabel(value), new Date(value).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }));
 });

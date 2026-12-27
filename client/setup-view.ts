@@ -1,4 +1,5 @@
 // What the setup screen says and which buttons it shows, decided from the server's data.
+import { accountName } from "../shared/provider-name.ts";
 import type { Features, FirstLinesStatus, Helper, HelperSupport, ScheduleWithoutModel, SetupAgentStatus, SkillStatus, SuperpowersStatus } from "../shared/features.ts";
 import { weeklyDue } from "./review-view.ts";
 
@@ -69,6 +70,13 @@ const SKILL_VIEWS: Record<SkillStatus["state"], { text: string; actions: SkillAc
 
 export function skillView(state: SkillStatus["state"]) {
   return SKILL_VIEWS[state];
+}
+
+/** `text`, a path or a sentence with paths, with the home folder written as ~. */
+export function homePath(text: string, home: string): string {
+  if (!home) return text;
+  const literal = home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp(`${literal}(?=[\\\\/\\s]|$)`, "g"), "~");
 }
 
 /** The end of a path, which is the part that tells two paths apart. */
@@ -217,8 +225,20 @@ export function helperFromDraft({ provider, model, effort }: HelperDraft, defini
   return { provider, model, effort: effort ?? "" };
 }
 
+/** Why there is no whole model choice yet, or null when there is one. */
+export function choiceBlocker(draft: HelperDraft, definition: Model | undefined): string | null {
+  if (helperFromDraft(draft, definition)) return null;
+  if (!draft.provider) return "Choose a provider and a model first.";
+  return definition && draft.model ? "Choose an effort first." : "Choose a model first.";
+}
+
 export function providerName(entries: readonly ProviderEntry[], provider: string): string {
   return entries.find((entry) => entry.provider === provider)?.label ?? provider;
+}
+
+/** A usage row's name: the same in the popover and in the breakdown. */
+export function usageName(entries: readonly ProviderEntry[], account: string): string {
+  return entries.find((entry) => entry.provider === account)?.label ?? accountName(account);
 }
 
 export function helperText(helper: Helper | null, entries: readonly ProviderEntry[]): string {
@@ -237,7 +257,7 @@ const REVIEW_DOES = "Once a week an agent reads your agents' summaries and usage
 
 export function reviewSwitch({ helper, review }: { helper: Helper | null; review: { enabled: boolean } }): string {
   if (!review.enabled) return `Off. ${REVIEW_DOES}`;
-  return helper ? REVIEW_DOES : `${REVIEW_DOES} It starts when you choose a model above.`;
+  return helper ? REVIEW_DOES : `${REVIEW_DOES} It runs only once a model is chosen above.`;
 }
 
 /** What choosing a model sets going, said beside the choice. */
@@ -248,11 +268,15 @@ export function modelNote(
 ): string {
   if (!review.enabled) return "These agents use your plan. The weekly review is off.";
   if (helper) return "The weekly review runs on this model and uses your plan.";
-  const starts = "Choosing a model also starts the weekly review, which uses your plan.";
+  const starts = "Once you choose a model, the weekly review runs on it and uses your plan.";
   const due = weeklyDue(review.lastRunAt, installedAt);
   return due > now
-    ? `${starts} The first one runs on ${date(new Date(due).toISOString())}.`
-    : `${starts} A week has passed since you installed, so the first one runs within the hour.`;
+    ? `${starts} The first run is due ${date(new Date(due).toISOString())}.`
+    : `${starts} A week has passed since you installed, so the first run is within the hour.`;
+}
+
+export function dateLabel(value: string): string {
+  return new Date(value).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 /** A rule of the form "Name: text", so that the name can stand out. */
@@ -311,7 +335,7 @@ export function offersWrite(status: FirstLinesStatus | null): boolean {
 
 /** Why the first lines of a project cannot be written now, or null when they can. */
 export function writeBlocker(status: FirstLinesStatus | null, hasModel: boolean): string | null {
-  if (!hasModel) return "Choose a model for the plugin's agents first.";
+  if (!hasModel) return "Choose a model for the plugin's own agents first.";
   if (status?.running) return "An agent is already writing them.";
   if (status && status.missing === 0) return "Nothing to write.";
   return null;

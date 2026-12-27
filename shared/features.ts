@@ -132,6 +132,8 @@ export const setupSnapshotSchema = z.object({
   rules: z.array(z.string()),
   /** While light grep is on: one entry for each Paseo project and picked folder that could be read. */
   firstLines: z.array(firstLinesSchema),
+  /** The user's home folder, which the screen writes as ~. */
+  home: z.string(),
   problems: z.array(z.string()),
 });
 

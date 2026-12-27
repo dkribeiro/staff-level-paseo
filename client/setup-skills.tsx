@@ -4,7 +4,7 @@ import { useMutation } from "@tanstack/react-query";
 import { installSkillRpc, keepSkillRpc, type SkillStatus } from "../shared/features";
 import { useRefreshSetup } from "./setup-data";
 import { Button, Buttons, Failure, type Theme } from "./setup-ui";
-import { skillRows, type SkillAction, type SkillRow } from "./setup-view";
+import { homePath, skillRows, type SkillAction, type SkillRow } from "./setup-view";
 
 const ACTION_LABELS: Record<SkillAction, string> = {
   install: "Install",
@@ -13,7 +13,7 @@ const ACTION_LABELS: Record<SkillAction, string> = {
   keep: "Keep",
 };
 
-export function SkillsStep({ theme, skills }: { theme: Theme; skills: SkillStatus[] }) {
+export function SkillsStep({ theme, skills, home }: { theme: Theme; skills: SkillStatus[]; home: string }) {
   const installSkill = useRpc(installSkillRpc);
   const keepSkill = useRpc(keepSkillRpc);
   const refresh = useRefreshSetup();
@@ -32,7 +32,7 @@ export function SkillsStep({ theme, skills }: { theme: Theme; skills: SkillStatu
     <SettingsSection title="Skills">
       <SettingsCard>
         {skills.length === 0 ? <SettingsRow label="No skills to show" /> : (
-          <SettingsRow label="The plugin puts its three skills here" hint={folders.join("\n")} />
+          <SettingsRow label="The plugin puts its three skills here" hint={folders.map((folder) => homePath(folder, home)).join("\n")} />
         )}
         {skillRows(skills).map((row) => (
           <SettingsRow

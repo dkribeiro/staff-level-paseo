@@ -23,8 +23,8 @@ const FIRST_SCAN_WAIT_MS = 8_000;
 const MODEL_NAME_WAIT_MS = 5_000;
 
 function detailsOf({ providers, topModel, notCounted }: TokenSummary, waiting: number): UsageDetail[] {
-  const details: UsageDetail[] = providers.map(({ label, tokens }) => ({
-    id: `provider_${label}`,
+  const details: UsageDetail[] = providers.map(({ provider, label, tokens }) => ({
+    id: `provider_${provider}`,
     label: `${label}, 30 days`,
     value: compact(tokens),
   }));

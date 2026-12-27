@@ -5,8 +5,8 @@ import { useState } from "react";
 import { Text, View } from "react-native";
 import { setScheduleModelRpc, type ScheduleWithoutModel } from "../shared/features";
 import { useProviders, useRefreshSetup } from "./setup-data";
-import { dateLabel, Failure, type Theme } from "./setup-ui";
-import { providerName, scheduleText } from "./setup-view";
+import { Failure, type Theme } from "./setup-ui";
+import { dateLabel, providerName, scheduleText } from "./setup-view";
 
 const NOT_CHOSEN = "";
 

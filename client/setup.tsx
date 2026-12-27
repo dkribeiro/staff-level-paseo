@@ -120,7 +120,7 @@ function SetupScreen({ theme, layout, navigation, openReview, openSetupScreen, a
               support={data.helperSupport}
               openChat={openSetupScreen ?? setChosen}
             />
-            {isDone ? null : <OpenStep theme={theme} open={data.open} />}
+            {isDone ? null : <OpenStep theme={theme} open={data.open} home={data.home} />}
             <ModelStep theme={theme} features={data.features} support={data.helperSupport} />
             <ReviewStep theme={theme} features={data.features} openReview={openReview} />
             <SuperpowersStep
@@ -129,8 +129,8 @@ function SetupScreen({ theme, layout, navigation, openReview, openSetupScreen, a
               choice={data.features.superpowers}
               benefits={data.superpowersBenefits}
             />
-            <LightGrepStep theme={theme} features={data.features} firstLines={data.firstLines} />
-            <SkillsStep theme={theme} skills={data.skills} />
+            <LightGrepStep theme={theme} features={data.features} firstLines={data.firstLines} home={data.home} />
+            <SkillsStep theme={theme} skills={data.skills} home={data.home} />
             <SchedulesStep theme={theme} schedules={data.schedules} />
             <RulesStep theme={theme} rules={data.rules} />
           </>

@@ -1,3 +1,4 @@
+import { displayName } from "../shared/provider-name.ts";
 import type { ReaderStatus } from "./opencode-spend";
 import type { TranscriptKind } from "./transcripts";
 
@@ -29,13 +30,6 @@ export interface AgentIndex {
 }
 
 const PARENT_LABEL = "paseo.parent-agent-id";
-const DISPLAY_NAMES = new Map([
-  ["claude", "Claude"],
-  ["codex", "Codex"],
-  ["opencode", "OpenCode"],
-  ["pi", "Pi"],
-  ["omp", "Oh My Pi"],
-]);
 
 type Fields = Record<string, unknown>;
 
@@ -120,10 +114,6 @@ export function descendantsOf(index: AgentIndex, agentId: string): IndexedAgent[
 /** Whose quota a call used. */
 export function accountOf(kind: TranscriptKind, vendor: string): string {
   return vendor || kind;
-}
-
-export function displayName(provider: string): string {
-  return DISPLAY_NAMES.get(provider) ?? provider;
 }
 
 /** The providers of agents active since then that no working reader counts. */

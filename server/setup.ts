@@ -39,6 +39,8 @@ export interface SetupDeps {
   };
   superpowers: { status(): Promise<SuperpowersStatus>; install(request: { provider: string }): Promise<SuperpowersStatus> };
   superpowersBenefits: string;
+  /** The user's home folder. */
+  home: string;
   firstLines: { status(folder: string): Promise<FirstLinesStatus> };
   /** The folders of Paseo's projects. */
   projects(): Promise<string[]>;
@@ -130,6 +132,7 @@ export class Setup {
       superpowersBenefits: this.deps.superpowersBenefits,
       rules: [EVIDENCE_RULE, REVIEW_RULE, SUMMARY_RULE, ...(features.lightGrep.enabled ? [LIGHT_GREP_INSTRUCTIONS] : [])],
       firstLines,
+      home: this.deps.home,
       problems,
     };
   }

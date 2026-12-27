@@ -57,7 +57,7 @@ export function nextRunText({ enabled, hasModel, lastRunAt, installedAt, now, da
 
 export function runBlocker({ running, hasModel }: { running: boolean; hasModel: boolean }): string | null {
   if (running) return "A review is running.";
-  if (!hasModel) return "Choose a model for the plugin's agents first.";
+  if (!hasModel) return "Choose a model for the plugin's own agents first.";
   return null;
 }
 

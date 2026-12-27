@@ -75,7 +75,7 @@ export async function runReviewAgent({ paseo, helper, session, tools, cwd, runId
     const { status, error } = await Promise.race([finishOwnAgent(agent, tools, RUN_TIMEOUT_MS), aborted(signal)]);
     if (status !== "idle") throw new Error(`The review agent did not finish: ${error ?? status}.`);
     if (session.calls() === 0) {
-      throw new Error("The review agent never used the review tools. Its provider may not have passed them on: try another model for the plugin's agents.");
+      throw new Error("The review agent never used the review tools. Its provider may not have passed them on: try another model for the plugin's own agents.");
     }
   } finally {
     await agent.archive().catch((error: unknown) => {

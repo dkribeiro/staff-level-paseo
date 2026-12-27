@@ -5,7 +5,7 @@ import { basename, dirname, sep } from "node:path";
 import type { Harness, InventoryItem } from "./review-inventory.ts";
 import type { StoredProposal } from "./review-store.ts";
 import { hasHiddenText } from "./review-text.ts";
-import { displayName } from "./agent-index.ts";
+import { displayName } from "../shared/provider-name.ts";
 import type { UsageItem } from "./spend-uses.ts";
 
 const DAY_MS = 86_400_000;

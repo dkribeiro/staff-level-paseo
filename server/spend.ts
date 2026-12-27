@@ -3,11 +3,11 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { AgentRow, ProviderRow, Tokens, TokenSummary, ToolRow, SpendReport, SpendRow } from "../shared/spend";
 import { isLiteTitle } from "../shared/lite.ts";
+import { accountName } from "../shared/provider-name.ts";
 import {
   accountOf,
   type AgentIndex,
   descendantsOf,
-  displayName,
   indexAgents,
   type IndexedAgent,
   notCountedProviders,
@@ -425,7 +425,7 @@ export class SpendScanner {
     const byProvider = new Map<string, number>();
     const byModel = new Map<string, number>();
     for (const row of usage) {
-      bump(byProvider, displayName(row.kind), freshOf(row));
+      bump(byProvider, accountOf(row.kind, row.vendor), freshOf(row));
       bump(byModel, row.model, freshOf(row));
     }
     return {
@@ -435,7 +435,7 @@ export class SpendScanner {
         label,
         tokens: store.usageAfter(periodStart(days)).reduce((sum, row) => sum + freshOf(row), 0),
       })),
-      providers: [...byProvider].map(([label, tokens]) => ({ label, tokens })).sort((a, b) => b.tokens - a.tokens),
+      providers: [...byProvider].map(([provider, tokens]) => ({ provider, label: accountName(provider), tokens })).sort((a, b) => b.tokens - a.tokens),
       topModel: top(byModel, 1)[0] ?? null,
       notCounted: notCountedProviders(index, new Set(usage.map((row) => row.sessionId)), this.readers, since),
     };

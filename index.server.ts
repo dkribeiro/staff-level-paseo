@@ -100,6 +100,7 @@ export default function contribute(server: PluginServerContext) {
     skills,
     superpowers: new Superpowers({ home: homedir(), run: runCommand }),
     superpowersBenefits: SUPERPOWERS_BENEFITS,
+    home: homedir(),
     firstLines,
     async projects() {
       const { projects } = await paseo.projects.list();

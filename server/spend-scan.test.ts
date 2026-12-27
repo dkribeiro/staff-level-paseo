@@ -295,7 +295,8 @@ test("the token summary leaves out cache reads and older periods, and orders pro
       { id: "7d", label: "Last 7 days", tokens: 15 + 101 + 100 },
       { id: "30d", label: "Last 30 days", tokens: 15 + 101 + 100 + 1_000 },
     ],
-    providers: [{ label: "Claude", tokens: 1_115 }, { label: "OpenCode", tokens: 101 }],
+    // Named and grouped as in the breakdown: by the account whose quota was used.
+    providers: [{ provider: "claude", label: "Claude", tokens: 1_115 }, { provider: "opencode-go", label: "OpenCode Go", tokens: 101 }],
     topModel: "model-a",
     notCounted: ["cursor"],
   });
@@ -519,7 +520,9 @@ test("transcripts are found in the folders that the harnesses' own variables nam
   t.after(() => scanner.close());
   await scanner.firstScan();
   assert.equal((await scanner.report(0)).totals.calls, 5, "Pi and Oh My Pi share a folder, whose files count once");
-  assert.deepEqual((await scanner.tokenSummary()).providers.map(({ label }) => label).sort(), ["Claude", "Codex", "Oh My Pi", "Pi"]);
+  // Pi's and Oh My Pi's calls are under the vendor whose quota they used, as in the breakdown.
+  const summary = (await scanner.tokenSummary()).providers.map(({ label }) => label).sort();
+  assert.deepEqual(summary, ["Anthropic", "Claude", "Codex"]);
   assert.deepEqual((await scanner.agentPace("o"))?.own.calls, 1);
 });
 
