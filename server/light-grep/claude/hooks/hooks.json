@@ -1,0 +1,13 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "timeout": 10, "command": "ELECTRON_RUN_AS_NODE=1 NODE_OPTIONS= \"$STAFF_LIGHT_GREP_NODE\" \"${CLAUDE_PLUGIN_ROOT}/hook.mjs\"" }] }
+    ],
+    "PreToolUse": [
+      { "matcher": "Agent|Task", "hooks": [{ "type": "command", "timeout": 10, "command": "ELECTRON_RUN_AS_NODE=1 NODE_OPTIONS= \"$STAFF_LIGHT_GREP_NODE\" \"${CLAUDE_PLUGIN_ROOT}/hook.mjs\"" }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Grep", "hooks": [{ "type": "command", "timeout": 10, "command": "ELECTRON_RUN_AS_NODE=1 NODE_OPTIONS= \"$STAFF_LIGHT_GREP_NODE\" \"${CLAUDE_PLUGIN_ROOT}/hook.mjs\"" }] }
+    ]
+  }
+}

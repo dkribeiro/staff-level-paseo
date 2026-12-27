@@ -1,0 +1,17 @@
+{
+  "id": "staff-level-paseo",
+  "name": "Staff Level Paseo",
+  "description": "Gives every agent staff-level working rules, records what agents do and what it would cost, and guards your usage limits.",
+  "icon": "assets/icon.png",
+  "requirements": {
+    "paseo": ">=0.22.4"
+  },
+  "build": [
+    [
+      "npm",
+      "ci",
+      "--omit=dev",
+      "--ignore-scripts"
+    ]
+  ]
+}

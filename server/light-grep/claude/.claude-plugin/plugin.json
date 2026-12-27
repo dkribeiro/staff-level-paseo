@@ -1,0 +1,5 @@
+{
+  "name": "staff-level-paseo-light-grep",
+  "version": "1.0.0",
+  "description": "Light grep: searches show the first line of a Markdown file instead of its matches."
+}

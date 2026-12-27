@@ -1,0 +1,48 @@
+{
+  "name": "staff-level-paseo",
+  "version": "1.0.0",
+  "description": "Gives every agent staff-level working rules, records what agents do and what it would cost, and guards your usage limits.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dkribeiro/staff-level-paseo.git"
+  },
+  "keywords": [
+    "paseo",
+    "paseo-plugin"
+  ],
+  "files": [
+    "paseo-plugin.json",
+    "OVERVIEW.md",
+    "OVERVIEW.*.md",
+    "npm-shrinkwrap.json",
+    "icon.svg",
+    "assets/",
+    "index.client.tsx",
+    "index.server.ts",
+    "client/",
+    "server/",
+    "shared/",
+    "skills/",
+    "!**/*.test.ts",
+    "!**/__pycache__",
+    "!server/fixtures"
+  ],
+  "scripts": {
+    "test": "node --experimental-strip-types --test server/*.test.ts shared/*.test.ts client/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@getpaseo/client": "0.22.4"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.22.4",
+    "@tanstack/react-query": "^5.90.11",
+    "@types/node": "^22.20.3",
+    "@types/react": "~19.2.0",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  }
+}
