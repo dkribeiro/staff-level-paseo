@@ -26,6 +26,7 @@ import {
   offersWrite,
   projectRows,
   providerChoices,
+  providerHint,
   providerName,
   requestView,
   reviewSwitch,
@@ -132,6 +133,15 @@ test("the provider choices are the ones the daemon can run", () => {
     { provider: "d", enabled: true, status: "loading" },
   ]);
   assert.deepEqual(choices.map(({ value, label }) => [value, label]), [["a", "A"], ["d", "d"]]);
+});
+
+test("the provider select says why it has nothing to choose", () => {
+  assert.equal(providerHint(undefined, false), "Loading providers…");
+  assert.equal(providerHint(undefined, true), "The provider list is unavailable.");
+  const none = "No provider can be chosen. Check Providers in Paseo's settings.";
+  assert.equal(providerHint([], false), none);
+  assert.equal(providerHint([{ provider: "a", enabled: false, status: "ready" }, { provider: "b", enabled: true, status: "unavailable" }], false), none);
+  assert.equal(providerHint([{ provider: "a", enabled: true, status: "loading" }], false), undefined);
 });
 
 test("models that cannot be selected are left out and older ones come last", () => {

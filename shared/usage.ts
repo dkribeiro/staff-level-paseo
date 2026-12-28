@@ -47,6 +47,30 @@ export const installedProvidersRpc = defineRpc({
   output: z.array(z.object({ id: z.string(), label: z.string() })),
 });
 
+const providerModelSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  isSelectable: z.boolean().optional(),
+  legacy: z.boolean().optional(),
+  thinkingOptions: z.array(z.object({ id: z.string(), label: z.string() })).optional(),
+});
+
+/** A provider of Paseo's snapshot, with only what the screens use. */
+export const providerEntrySchema = z.object({
+  provider: z.string(),
+  label: z.string().optional(),
+  enabled: z.boolean(),
+  status: z.string(),
+  models: z.array(providerModelSchema).optional(),
+});
+
+export const providerEntriesRpc = defineRpc({
+  name: "staff-level-paseo.provider-entries",
+  input: z.object({}),
+  output: z.array(providerEntrySchema),
+});
+
+export type ProviderEntry = z.output<typeof providerEntrySchema>;
 export type UsageProvider = z.output<typeof usageProviderSchema>;
 export type UsageBalance = z.output<typeof usageBalanceSchema>;
 export type UsageSnapshot = z.output<typeof usageSnapshotSchema>;

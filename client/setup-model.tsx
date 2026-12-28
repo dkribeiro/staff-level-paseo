@@ -4,7 +4,7 @@ import { Text, View } from "react-native";
 import type { Features, Helper, HelperSupport } from "../shared/features";
 import { useProviders, useSaveSetup } from "./setup-data";
 import { Failure, type Theme } from "./setup-ui";
-import { choiceBlocker, dateLabel, draftOf, helperFromDraft, helperNote, helperText, modelNote, modelsOf, providerChoices, sameHelper } from "./setup-view";
+import { choiceBlocker, dateLabel, draftOf, helperFromDraft, helperNote, helperText, modelNote, modelsOf, providerChoices, providerHint, sameHelper } from "./setup-view";
 
 // A select needs a value for "not chosen" and another for the model's own default effort.
 const NOT_CHOSEN = "";
@@ -43,10 +43,10 @@ export function modelRows({ theme, support, noteTitle, disabled, providers, draf
     <SettingsSelect
       key="provider"
       label="Provider"
-      hint={providers.data ? undefined : providers.error ? "The provider list is unavailable." : "Loading providers…"}
+      hint={providerHint(providers.data, providers.isError)}
       value={provider ? draft.provider : NOT_CHOSEN}
       options={[{ label: "Choose a provider", value: NOT_CHOSEN }, ...choices.map(({ value, label }) => ({ value, label }))]}
-      disabled={!providers.data || disabled}
+      disabled={choices.length === 0 || disabled}
       onValueChange={(value) => setDraft({ provider: value, model: NOT_CHOSEN, effort: null })}
     />,
     note ? (

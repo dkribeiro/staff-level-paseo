@@ -2,7 +2,7 @@
 import { compact } from "../shared/format.ts";
 import type { AgentRow, SpendReport, ToolRow } from "../shared/spend.ts";
 import { modelName } from "../shared/model-name.ts";
-import type { ProviderEntry } from "./setup-view.ts";
+import type { ProviderEntry } from "../shared/usage.ts";
 
 const SECOND_MS = 1_000;
 const MINUTE_S = 60;

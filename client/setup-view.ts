@@ -13,6 +13,7 @@ import {
   type SkillStatus,
   type SuperpowersStatus,
 } from "../shared/features.ts";
+import type { ProviderEntry } from "../shared/usage.ts";
 
 export { homePath };
 import { weeklyDue } from "./review-view.ts";
@@ -246,26 +247,18 @@ export function setupBusy({ firstLines, superpowers }: Working): boolean {
     || (superpowers?.installs.some(({ state }) => state === "running") ?? false);
 }
 
-interface Model {
-  id: string;
-  label: string;
-  isSelectable?: boolean;
-  legacy?: boolean;
-  thinkingOptions?: readonly { id: string; label: string }[];
-}
-
-export interface ProviderEntry {
-  provider: string;
-  label?: string;
-  enabled: boolean;
-  status: string;
-  models?: readonly Model[];
-}
+type Model = NonNullable<ProviderEntry["models"]>[number];
 
 export function providerChoices(entries: readonly ProviderEntry[]) {
   return entries
     .filter((entry) => entry.enabled && entry.status !== "unavailable")
     .map((entry) => ({ value: entry.provider, label: entry.label ?? entry.provider, entry }));
+}
+
+/** What the provider select says about its list. `entries` is undefined until the list is read. */
+export function providerHint(entries: readonly ProviderEntry[] | undefined, failed: boolean): string | undefined {
+  if (!entries) return failed ? "The provider list is unavailable." : "Loading providers…";
+  return providerChoices(entries).length > 0 ? undefined : "No provider can be chosen. Check Providers in Paseo's settings.";
 }
 
 /** What to know about the plugin's own agents on a provider before it is saved. Null when they are limited there. */

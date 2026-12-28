@@ -9,7 +9,7 @@ import { copyOldData, dataDir } from "./server/data-dir";
 import { FeaturesStore } from "./server/features";
 import { FirstLines } from "./server/first-lines";
 import { StateFile } from "./server/guard-state";
-import { installedProviders } from "./server/installed";
+import { installedProviders, screenProviders } from "./server/installed";
 import { isInside, LIGHT_GREP_INSTRUCTIONS, lightGrepLaunch, lightGrepTool, readMarkdownTool, setFirstLineTool } from "./server/light-grep";
 import { UsageMcpServer } from "./server/mcp";
 import { OldPlugin } from "./server/old-plugin";
@@ -56,7 +56,7 @@ import {
 } from "./shared/features";
 import { modelName } from "./shared/model-name";
 import { readSpendRpc, readTokenSummaryRpc } from "./shared/spend";
-import { installedProvidersRpc } from "./shared/usage";
+import { installedProvidersRpc, providerEntriesRpc } from "./shared/usage";
 
 const SETUP_SCREEN = "setup";
 const REVIEW_SCREEN = "review";
@@ -212,6 +212,7 @@ export default function contribute(server: PluginServerContext) {
     return answer(input);
   };
   server.handle(installedProvidersRpc, async (_input, context) => [...await installedProviders(context.paseo)]);
+  server.handle(providerEntriesRpc, (_input, context) => screenProviders(context.paseo));
   server.handle(readTokenSummaryRpc, whenActive(() => spend.tokenSummary()));
   server.handle(readSpendRpc, whenActive(({ days }) => spend.report(days)));
   server.handle(readAutomationRpc, whenActive(() => automation.snapshot()));

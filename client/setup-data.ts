@@ -1,5 +1,5 @@
 // The setup data the screens share.
-import { usePaseo, useRpc } from "@getpaseo/plugin/client";
+import { useRpc } from "@getpaseo/plugin/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import {
@@ -16,6 +16,7 @@ import {
   type SetupAgentStatus,
   type SetupSnapshot,
 } from "../shared/features";
+import { providerEntriesRpc } from "../shared/usage";
 import { formIsOld, setupBusy } from "./setup-view";
 
 export const setupKey = ["staff-level-paseo", "setup"] as const;
@@ -135,10 +136,11 @@ const LOADING_REFRESH_MS = 3_000;
 
 /** Paseo's providers, for their names and models. */
 export function useProviders() {
-  const paseo = usePaseo();
+  // Through the plugin's server: see screenProviders.
+  const readProviders = useRpc(providerEntriesRpc);
   return useQuery({
     queryKey: ["staff-level-paseo", "providers"],
-    queryFn: async () => (await paseo.providers.snapshot()).entries,
+    queryFn: () => readProviders({}),
     refetchInterval: (query) => (
       query.state.data?.some(({ status }) => status === "loading") ? LOADING_REFRESH_MS : false
     ),

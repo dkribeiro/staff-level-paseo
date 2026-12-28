@@ -1,4 +1,7 @@
+import type { ProviderEntry as ScreenEntry } from "../shared/usage.ts";
+
 type ProviderEntry = { provider: string; label?: string; enabled: boolean; status: string };
+type ScreenSource = { providers: { snapshot(): Promise<{ entries: readonly ScreenEntry[] }> } };
 type ProviderSource = { providers: { snapshot(): Promise<{ entries: readonly ProviderEntry[] }> } };
 export type InstalledProvider = { id: string; label: string };
 
@@ -13,6 +16,28 @@ export function isUsableProvider(entry: Pick<ProviderEntry, "enabled" | "status"
 
 export function usableProviders(entries: readonly ProviderEntry[]): InstalledProvider[] {
   return entries.filter(isUsableProvider).map((entry) => ({ id: entry.provider, label: entry.label ?? entry.provider }));
+}
+
+/**
+ * The providers as the screens use them. A screen does not read Paseo's snapshot itself: the app can
+ * hand a plugin a client that leaves the list compact, with no entries in it.
+ * Not cached: a screen asks again while a provider is loading.
+ */
+export async function screenProviders(paseo: ScreenSource): Promise<ScreenEntry[]> {
+  const { entries } = await paseo.providers.snapshot();
+  return entries.map(({ provider, label, enabled, status, models }) => ({
+    provider,
+    label,
+    enabled,
+    status,
+    models: models?.map(({ id, label, isSelectable, legacy, thinkingOptions }) => ({
+      id,
+      label,
+      isSelectable,
+      legacy,
+      thinkingOptions: thinkingOptions?.map(({ id, label }) => ({ id, label })),
+    })),
+  }));
 }
 
 /**
