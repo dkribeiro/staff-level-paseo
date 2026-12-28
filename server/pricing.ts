@@ -1,4 +1,5 @@
 import { readFile, writeFile } from "node:fs/promises";
+import { z } from "zod";
 
 const PRICES_URL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -24,10 +25,14 @@ export interface PricedTokens {
   cacheWrite1h: number;
 }
 
-interface PriceFile {
-  fetchedAt: string;
-  prices: Record<string, ModelPrice>;
-}
+const modelPrice = z.object({
+  input: z.number(), output: z.number(), cacheRead: z.number(), cacheWrite5m: z.number(), cacheWrite1h: z.number(),
+});
+
+/** What a download writes. Without a date, a file would never look old enough to be downloaded again. */
+const priceFile = z.object({ fetchedAt: z.iso.datetime(), prices: z.record(z.string(), modelPrice) });
+
+type PriceFile = z.infer<typeof priceFile>;
 
 function rate(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -98,12 +103,14 @@ export class PriceBook {
   async ready(): Promise<void> {
     if (!this.file) {
       try {
-        this.file = JSON.parse(await readFile(this.path, "utf8")) as PriceFile;
+        this.file = priceFile.parse(JSON.parse(await readFile(this.path, "utf8")));
       } catch {
         this.file = null;
       }
     }
-    const stale = !this.file || Date.now() - Date.parse(this.file.fetchedAt) > MAX_AGE_MS;
+    // A date in the future would keep a file from ever being renewed.
+    const age = this.file ? Date.now() - Date.parse(this.file.fetchedAt) : null;
+    const stale = age === null || age < 0 || age > MAX_AGE_MS;
     if (stale && !this.refreshing && Date.now() >= this.retryAt) {
       this.refreshing = this.refresh().finally(() => {
         this.refreshing = null;
@@ -123,7 +130,9 @@ export class PriceBook {
     try {
       const response = await fetch(PRICES_URL, { signal: controller.signal });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const file: PriceFile = { fetchedAt: new Date().toISOString(), prices: toPrices(await response.json()) };
+      const prices = toPrices(await response.json());
+      if (Object.keys(prices).length === 0) throw new Error("the download has no prices");
+      const file: PriceFile = { fetchedAt: new Date().toISOString(), prices };
       this.file = file;
       await writeFile(this.path, JSON.stringify(file));
     } catch (error) {

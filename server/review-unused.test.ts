@@ -77,6 +77,13 @@ test("proposes to delete what was not used for more than 14 days", () => {
   assert.equal(proposals[2].cwd, "/w");
 });
 
+test("a use exactly 14 days ago is not more than two weeks ago, and a millisecond earlier is", () => {
+  const lastUsed = (lastAt: number) => propose([skill("edge")], { usage: [HISTORY, { ...used("skill", "edge", 14), lastAt }] });
+
+  assert.deepEqual(lastUsed(ago(14)), []);
+  assert.deepEqual(targets(lastUsed(ago(14) - 1)), ["delete-skill edge"]);
+});
+
 test("proposes nothing while the recorded history is shorter than 14 days", () => {
   assert.deepEqual(propose([skill("old")], { usage: [used("tool", "Bash", 0, 13)] }), []);
   assert.deepEqual(propose([skill("old")], { usage: [] }), []);

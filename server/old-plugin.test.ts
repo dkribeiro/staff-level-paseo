@@ -68,7 +68,7 @@ test("stopping the plugin ends the wait", async (t) => {
 });
 
 test("the text for the user says what still works while the old plugin is on", () => {
-  assert.match(OLD_PLUGIN_ON, /still refuses an agent without a model/);
+  assert.match(OLD_PLUGIN_ON, /still refuses an agent without a model, unless you switched that off\./);
   assert.match(OLD_PLUGIN_ON, /usage records, the weekly review and the tools server go on/);
   assert.doesNotMatch(OLD_PLUGIN_ON, /does nothing/);
 });

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { PaseoAgentCreateOptions } from "@getpaseo/client";
-import { SetupAgent, SETUP_TOOLS, type SetupAgentDeps } from "./setup-agent.ts";
+import { SetupAgent, SETUP_TOOLS, type SavedRequest, type SetupAgentDeps } from "./setup-agent.ts";
 
 const choice = { provider: "claude", model: "small", effort: "low" };
 const HOUR = 3_600_000;
@@ -23,6 +23,7 @@ async function setup(t: TestContext, { profiles = {}, ...changes }: Partial<Setu
   const agents = new Map<string, FakeAgent>();
   const created: PaseoAgentCreateOptions[] = [];
   const answered: string[] = [];
+  const sent: unknown[][] = [];
   const clock = { now: Date.parse("2026-12-27T00:00:00Z"), completed: false };
   /** What Paseo waits for before it answers a look at an agent. */
   const paseoIs = { ready: Promise.resolve() };
@@ -30,6 +31,7 @@ async function setup(t: TestContext, { profiles = {}, ...changes }: Partial<Setu
   const asks: object[] = [];
   const ref = (id: string) => ({
     id,
+    send: async (...args: unknown[]) => { sent.push([id, ...args]); },
     refresh: async () => {
       await paseoIs.ready;
       return agents.has(id) ? { agent: { id, ...agents.get(id) } } : null;
@@ -69,7 +71,7 @@ async function setup(t: TestContext, { profiles = {}, ...changes }: Partial<Setu
     await agent.load();
     return agent;
   };
-  return { open, agents, created, answered, asks, clock, paseoIs };
+  return { open, agents, created, answered, sent, asks, clock, paseoIs };
 }
 
 async function until(done: () => boolean): Promise<void> {
@@ -78,7 +80,7 @@ async function until(done: () => boolean): Promise<void> {
 
 /** The agent asks its first question, and the developer answers it. */
 async function firstAnswer(agent: SetupAgent): Promise<void> {
-  agent.admits("agent-1", "read");
+  await agent.admits("agent-1");
   await agent.onTurnEnded("agent-1", completed);
   await agent.onTurnStarted("agent-1");
 }
@@ -92,7 +94,7 @@ test("nothing starts before the developer asks for it", async (t) => {
 test("the agent is hidden, limited to the setup tools and beside no files", async (t) => {
   const { open, created } = await setup(t);
   const status = await (await open()).start(choice);
-  assert.deepEqual(status, { agentId: "agent-1", state: "active", message: null, saves: 0 });
+  assert.deepEqual(status, { agentId: "agent-1", state: "active", message: null, saves: 0, requests: [] });
   const [{ config, background, metadata, cwd, prompt }] = created as [PaseoAgentCreateOptions];
   assert.equal(config.provider, "claude/small");
   assert.equal(config.thinkingOptionId, "low");
@@ -131,19 +133,19 @@ test("a reload of the plugin finds it again, and its tools still work", async (t
   const second = await open();
   assert.equal(second.atWork(), "agent-1");
   assert.equal((await second.read())?.state, "active");
-  assert.equal(second.admits("agent-1", "change"), true);
+  assert.equal(await second.admits("agent-1"), true);
 });
 
 test("the tools answer only the agent at work", async (t) => {
   const { open } = await setup(t);
   const agent = await open();
-  assert.equal(agent.admits("agent-1", "read"), false);
+  assert.equal(await agent.admits("agent-1"), false);
   await agent.start(choice);
-  assert.equal(agent.admits("agent-1", "change"), true);
-  assert.equal(agent.admits("other", "read"), false);
-  assert.equal(agent.admits(null, "change"), false);
+  assert.equal(await agent.admits("agent-1"), true);
+  assert.equal(await agent.admits("other"), false);
+  assert.equal(await agent.admits(null), false);
   await agent.end("closed");
-  assert.equal(agent.admits("agent-1", "read"), false);
+  assert.equal(await agent.admits("agent-1"), false);
 });
 
 test("it ends after the turn with its summary, not during it", async (t) => {
@@ -169,7 +171,7 @@ test("a turn that ends with a question leaves the chat open, also when no setup 
   for (let turn = 0; turn < 2; turn += 1) {
     await agent.onTurnEnded("agent-1", completed);
     assert.equal((await agent.read())?.state, "active");
-    assert.equal(agent.admits("agent-1", "change"), true);
+    assert.equal(await agent.admits("agent-1"), true);
     await agent.onTurnStarted("agent-1");
   }
   assert.equal(agents.get("agent-1")?.archivedAt, null);
@@ -227,7 +229,7 @@ test("the agent has heard the developer only once a turn started after its first
   const first = await open();
   await first.start(choice);
   await first.onTurnStarted("agent-1");
-  first.admits("agent-1", "read");
+  await first.admits("agent-1");
   assert.equal(first.heardDeveloper(), false);
   await first.stop();
   // The first turn ends while the plugin reloads.
@@ -249,7 +251,7 @@ test("the screen hears of the end before Paseo closes the agent, and a stop of t
   agent.finish();
   await agent.onTurnEnded("agent-1", completed);
   assert.deepEqual([(await agent.read())?.state, agents.get("agent-1")?.archivedAt], ["finished", null]);
-  assert.equal(agent.admits("agent-1", "change"), false);
+  assert.equal(await agent.admits("agent-1"), false);
   await agent.stop();
   assert.equal(agents.get("agent-1")?.archivedAt, "now");
 });
@@ -311,7 +313,7 @@ test("one that nobody answers for a day ends", async (t) => {
   const { open, agents, clock } = await setup(t);
   const agent = await open();
   await agent.start(choice);
-  agent.admits("agent-1", "read");
+  await agent.admits("agent-1");
   clock.now += 20 * HOUR;
   await agent.onTurnEnded("agent-1", completed);
   agents.get("agent-1")!.status = "idle";
@@ -350,4 +352,89 @@ test("the form learns of each choice the agent saves", async (t) => {
   await agent.start(choice);
   agent.noteSave();
   assert.equal((await agent.read())?.saves, 1);
+});
+
+test("a call that comes before Paseo has given the agent's id waits for it", async (t) => {
+  const { open } = await setup(t, { providers: async () => [{ provider: "claude", label: "Claude", models: [{ id: "small", label: "Small", efforts: ["low"] }] }] });
+  const agent = await open();
+  // The agent's first tool call comes while Paseo still answers the plugin's request to create it.
+  let early: Promise<boolean[]> | undefined;
+  const { paseo } = (agent as unknown as { deps: SetupAgentDeps }).deps;
+  const create = paseo.agents.create.bind(paseo.agents);
+  t.mock.method(paseo.agents, "create", async (options: PaseoAgentCreateOptions) => {
+    early = Promise.all([agent.admits("agent-1"), agent.admits("other"), agent.admits(null)]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return create(options);
+  });
+  await agent.start(choice);
+  assert.deepEqual(await early, [true, false, false]);
+});
+
+test("an agent that Paseo cannot create leaves no call waiting", async (t) => {
+  const { open } = await setup(t);
+  const agent = await open();
+  const { paseo } = (agent as unknown as { deps: SetupAgentDeps }).deps;
+  let early: Promise<boolean> | undefined;
+  t.mock.method(paseo.agents, "create", async () => {
+    early = agent.admits("agent-1");
+    throw new Error("no room");
+  });
+  await assert.rejects(agent.start(choice), /no room/);
+  assert.equal(await early, false);
+});
+
+const wanted: SavedRequest = {
+  id: "r1", state: "asked", question: "superpowers", answer: "install:claude", open: true,
+  change: { kind: "superpowers", provider: "claude", command: "do it" },
+};
+
+test("what waits for a button is on the screen, outlives a reload, and ends with the chat", async (t) => {
+  const { open } = await setup(t);
+  const first = await open();
+  first.saveRequests([wanted]);
+  assert.deepEqual(first.requests(), [], "no chat, no request");
+  await first.start(choice);
+  first.saveRequests([wanted]);
+  assert.deepEqual((await first.read())?.requests, [{ id: "r1", state: "asked", change: wanted.change }]);
+  await first.stop();
+  const second = await open();
+  assert.deepEqual(second.requests(), [wanted]);
+  assert.deepEqual((await second.end("closed"))?.requests, []);
+  await second.start(choice);
+  assert.deepEqual(second.requests(), []);
+});
+
+test("a message of the plugin waits for the end of a turn, and goes only to the agent it is for", async (t) => {
+  const { open, sent } = await setup(t);
+  const agent = await open();
+  await agent.start(choice);
+  await agent.tell("agent-0", "for one that has ended");
+  await agent.tell("agent-1", "done");
+  assert.deepEqual(sent, [["agent-1", "done", { activeTurnBehavior: "queue" }]]);
+});
+
+test("a message that Paseo does not answer is waited for only a short time", { timeout: 2_000 }, async (t) => {
+  const { open } = await setup(t, { sendWaitMs: 5 });
+  const agent = await open();
+  await agent.start(choice);
+  const { paseo } = (agent as unknown as { deps: SetupAgentDeps }).deps;
+  t.mock.method(paseo.agents, "ref", () => ({ send: () => new Promise(() => {}) }));
+  await agent.tell("agent-1", "done");
+});
+
+test("a call does not wait for ever for an agent that Paseo never names", { timeout: 2_000 }, async (t) => {
+  const { open } = await setup(t, { agentWaitMs: 5 });
+  const agent = await open();
+  const { paseo } = (agent as unknown as { deps: SetupAgentDeps }).deps;
+  let giveUp = () => {};
+  let early: Promise<boolean> | undefined;
+  t.mock.method(paseo.agents, "create", () => {
+    early = agent.admits("agent-1");
+    return new Promise((_resolve, reject) => { giveUp = () => reject(new Error("no answer")); });
+  });
+  const starting = agent.start(choice);
+  await until(() => early !== undefined);
+  assert.equal(await early, false);
+  giveUp();
+  await assert.rejects(starting, /no answer/);
 });

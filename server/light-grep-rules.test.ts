@@ -202,16 +202,39 @@ test("final M2: the line is found after TOML and JSON front matter and a Pandoc 
   assert.equal(line("{: .class }\nbody\n"), "{: .class }");
 });
 
-test("the option lists of shell.sh and arguments.mjs are the same", () => {
+/**
+ * The one intended difference between the lists of both: ripgrep's options that take a value and that
+ * arguments.mjs does not know, so that their output stays as it is. The shell must know that they take
+ * one, or it could read the value as its own `--full`. The shell's other lists, of options that change
+ * the output, have no counterpart: arguments.mjs leaves alone whatever it does not know.
+ */
+const SHELL_ONLY_LONG_VALUES: Record<string, string[]> = {
+  rg: ["context-separator", "field-context-separator", "field-match-separator", "generate", "hostname-bin",
+    "hyperlink-format", "path-separator", "pre", "pre-glob"],
+};
+
+test("shell.sh and arguments.mjs sort the options of grep, rg and git grep the same way", () => {
   const shell = readFileSync(new URL("light-grep/shell.sh", import.meta.url), "utf8").replaceAll("\\\n", "");
   const sorted = (items: Iterable<string>) => [...items].sort();
+  const both = (items: Iterable<string>, others: Iterable<string>) => {
+    const known = new Set(others);
+    return [...items].filter((item) => known.has(item));
+  };
   for (const [tool, syntax] of [["grep", GREP], ["rg", RG], ["git", GIT_GREP]] as const) {
     const part = shell.slice(shell.indexOf(`\n    ${tool})\n`)).split(";;")[0] ?? "";
     const list = (name: string) => new RegExp(`(?:^|\\s)__light_grep_${name}="?([^"\\n]*?)(?:"|\\s\\w+=|\\n)`).exec(part)?.[1] ?? "";
+    const words = (name: string) => list(name).split(/\s+/).filter(Boolean);
     assert.deepEqual(sorted(list("plain")), sorted(syntax.flags), tool);
-    assert.deepEqual(sorted(list("long_plain").split(/\s+/)), sorted(syntax.longFlags), tool);
-    // The shell knows more options: it must not take their values for its own `--full`.
-    assert.deepEqual(sorted(syntax.values).filter((letter) => !list("values").includes(letter)), [], tool);
-    assert.deepEqual(sorted(syntax.longValues).filter((name) => !list("long_values").split(/\s+/).includes(name)), [], tool);
+    assert.deepEqual(sorted(list("values")), sorted(syntax.values), tool);
+    assert.deepEqual(sorted(words("long_plain")), sorted(syntax.longFlags), tool);
+    assert.deepEqual(sorted(words("long_values")), sorted([...syntax.longValues, ...SHELL_ONLY_LONG_VALUES[tool] ?? []]), tool);
+    // What changes the output for one must not keep it for the other.
+    const added = /__light_grep_shaping\}(\w+)"/.exec(part)?.[1] ?? "";
+    assert.ok(list("shaping") && words("long_shaping").length > 0, tool);
+    assert.deepEqual(both(list("shaping") + added, syntax.flags + syntax.values), [], tool);
+    assert.deepEqual(both(words("long_shaping"), [...syntax.longFlags, ...syntax.longValues]), [], tool);
+    // `-3` is a number of lines for both, or for neither.
+    assert.equal(syntax.digits, tool !== "rg", tool);
   }
+  assert.ok(shell.includes('if [ "$__light_grep_tool" != rg ]; then continue; fi'));
 });

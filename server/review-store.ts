@@ -1,4 +1,5 @@
 // The proposals and what the review remembers, in one file that is written whole.
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
@@ -18,9 +19,11 @@ const reviewFileSchema = z.object({
   lastAttemptAt: z.string().nullable(),
   /** How many summaries and reviews the last run had no room for. */
   leftOut: z.number().default(0),
+  /** The links to folders, summaries, reviews or notes that the last run did not follow. */
+  links: z.array(z.string()).default([]),
   /** Why the last run proposed no deletions: the newest usage could not be read. */
   unread: z.string().nullable().default(null),
-  /** What the last look could not check for being unused, in words for the user. */
+  /** What the last run could not check for being unused, in words for the user. */
   unchecked: z.string().nullable().default(null),
   /** Why the last run failed. */
   error: z.string().nullable(),
@@ -32,7 +35,7 @@ export type StoredProposal = z.output<typeof storedProposalSchema>;
 export type ReviewFile = z.output<typeof reviewFileSchema>;
 
 function emptyFile(): ReviewFile {
-  return { version: 1, proposals: [], known: {}, lastAttemptAt: null, leftOut: 0, unread: null, unchecked: null, error: null, setAside: null };
+  return { version: 1, proposals: [], known: {}, lastAttemptAt: null, leftOut: 0, links: [], unread: null, unchecked: null, error: null, setAside: null };
 }
 
 export class ReviewStore {
@@ -84,7 +87,8 @@ export class ReviewStore {
 
   private async write(file: ReviewFile): Promise<void> {
     await mkdir(this.directory, { recursive: true });
-    const temporaryPath = `${this.path}.${process.pid}.tmp`;
+    // Its own name: another instance may be writing in this process.
+    const temporaryPath = `${this.path}.${randomUUID()}.tmp`;
     await writeFile(temporaryPath, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
     await rename(temporaryPath, this.path);
   }

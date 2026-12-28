@@ -60,7 +60,9 @@ async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "staff-level-paseo-"));
   const scanners: SpendScanner[] = [];
   const databases: DatabaseSync[] = [];
+  const locked: string[] = [];
   t.after(async () => {
+    for (const path of locked.reverse()) await chmod(path, 0o700);
     for (const scanner of scanners) scanner.close();
     for (const database of databases) database.close();
     await rm(root, { recursive: true });
@@ -118,7 +120,13 @@ async function fixture(t: TestContext) {
     return scanner;
   };
 
-  return { home, root, dataDir, env, claudePath, piPath, agent, openCode, create, scan };
+  /** Takes permissions away until the test ends, or until it gives them back. */
+  const lock = async (path: string, mode = 0o000) => {
+    locked.push(path);
+    await chmod(path, mode);
+  };
+
+  return { home, root, dataDir, env, claudePath, piPath, agent, openCode, create, scan, lock };
 }
 
 async function until(done: () => boolean | Promise<boolean>, otherwise: string): Promise<void> {
@@ -524,6 +532,226 @@ test("transcripts are found in the folders that the harnesses' own variables nam
   const summary = (await scanner.tokenSummary()).providers.map(({ label }) => label).sort();
   assert.deepEqual(summary, ["Anthropic", "Claude", "Codex"]);
   assert.deepEqual((await scanner.agentPace("o"))?.own.calls, 1);
+});
+
+const SESSION_ID = "11111111-2222-4333-8444-555555555555";
+
+function recordedPaths(dataDir: string): string[] {
+  const db = new DatabaseSync(join(dataDir, "spend.db"));
+  const rows = db.prepare("SELECT path FROM files ORDER BY path").all() as Array<{ path: string }>;
+  db.close();
+  return rows.map((row) => row.path);
+}
+
+test("a transcript folder that cannot be listed is reported, and the others are still read", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
+  const { home, claudePath, lock, scan } = await fixture(t);
+  const other = join(home, ".claude", "projects", "other", "o.jsonl");
+  await writeAt(claudePath("s"), jsonl([claudeReply("m1", 9)]));
+  await writeAt(other, jsonl([claudeReply("m2", 9)]));
+  await lock(dirname(other));
+  const scanner = await scan();
+
+  const { totals, lastCheck } = await scanner.report(0);
+  assert.deepEqual([totals.calls, lastCheck?.failed, lastCheck?.files], [1, 1, 2]);
+  assert.ok(log.mock.calls.some(({ arguments: [message] }) => String(message).endsWith(`cannot read ${dirname(other)}`)));
+  await assert.rejects(scanner.refresh(), /1 source could not be read/);
+
+  await chmod(dirname(other), 0o700);
+  await scanner.refresh();
+  assert.equal((await scanner.report(0)).totals.calls, 2);
+});
+
+test("session folders that cannot even be looked at do not stop the other readers", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { home, claudePath, lock, scan } = await fixture(t);
+  await writeAt(claudePath("s"), jsonl([claudeReply("m1", 9)]));
+  await mkdir(join(home, ".codex", "sessions"), { recursive: true });
+  await lock(join(home, ".codex"));
+
+  const { totals, lastCheck, problem } = await (await scan()).report(0);
+
+  // Codex has two session folders, and neither can be told to be missing.
+  assert.deepEqual([totals.calls, lastCheck?.failed, problem], [1, 2, null]);
+});
+
+test("a folder that can be listed but not entered is reported too", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { claudePath, lock, scan } = await fixture(t);
+  await writeAt(claudePath("s"), jsonl([claudeReply("m1", 9)]));
+  await lock(dirname(claudePath("s")), 0o400);
+
+  assert.equal((await (await scan()).report(0)).lastCheck?.failed, 1);
+});
+
+test("a Pi session file that Paseo names, behind a folder that cannot be entered, is reported", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { home, agent, lock, scan } = await fixture(t);
+  const path = join(home, "elsewhere", "s.jsonl");
+  await writeAt(path, jsonl([piReply("m1", 9)]));
+  await agent("a", "pi", "s", { persistence: { provider: "pi", sessionId: "s", nativeHandle: path } });
+  await lock(dirname(path));
+
+  assert.equal((await (await scan()).report(0)).lastCheck?.failed, 1);
+});
+
+test("rows behind a folder that cannot be listed are not moved to a copy, nor counted again", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { home, dataDir, lock, scan } = await fixture(t);
+  const active = join(home, ".codex", "sessions", "2026", `rollout-${SESSION_ID}.jsonl`);
+  const archived = join(home, ".codex", "archived_sessions", `rollout-${SESSION_ID}.jsonl`);
+  const counted = async () => {
+    const { totals, activity } = await (await scan()).report(0);
+    return [totals.calls, totals.input, activity.toolCalls];
+  };
+  await writeAt(active, codexSession(""));
+  assert.deepEqual(await counted(), [2, 30, 1]);
+
+  await writeAt(archived, codexSession(""));
+  await lock(dirname(active));
+  assert.deepEqual(await counted(), [2, 30, 1]);
+  assert.deepEqual(recordedPaths(dataDir), [active]);
+
+  // Readable again, a file that did move is followed as before.
+  await chmod(dirname(active), 0o700);
+  await rm(active);
+  assert.deepEqual(await counted(), [2, 30, 1]);
+  assert.deepEqual(recordedPaths(dataDir), [archived]);
+});
+
+test("rows behind a folder that cannot be listed are not dropped for a file of the same name", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { home, claudePath, lock, scan } = await fixture(t);
+  const other = join(home, ".claude", "projects", "other", `${SESSION_ID}.jsonl`);
+  await writeAt(claudePath(SESSION_ID), jsonl([claudeReply("m1", 9)]));
+  await writeAt(other, jsonl([claudeReply("m2", 9)]));
+  assert.equal((await (await scan()).report(0)).totals.calls, 2);
+
+  await lock(dirname(other));
+
+  assert.equal((await (await scan()).report(0)).totals.calls, 2);
+});
+
+test("an OpenCode database that cannot be looked at is reported, and what was counted from it stays", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { env, claudePath, openCode, lock, scan } = await fixture(t);
+  (await openCode())("o", "r1", 3);
+  await writeAt(claudePath("s"), jsonl([claudeReply("m1", 9)]));
+  const scanner = await scan();
+  const { totals: before } = await scanner.report(0);
+  assert.equal(before.calls, 2);
+
+  await lock(join(env.XDG_DATA_HOME, "opencode"));
+  await assert.rejects(scanner.refresh(), /1 source could not be read/);
+  const { totals, lastCheck } = await scanner.report(0);
+
+  assert.deepEqual([totals, lastCheck?.failed, lastCheck?.files], [before, 1, 2]);
+});
+
+test("a folder that stays unreadable is logged once, and again when it breaks anew", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
+  const { claudePath, lock, scan } = await fixture(t);
+  await writeAt(claudePath("s"), jsonl([claudeReply("m1", 9)]));
+  const folder = dirname(claudePath("s"));
+  await lock(folder);
+  const scanner = await scan();
+  const lines = () => log.mock.calls.filter((call) => String(call.arguments[0]).includes("cannot read")).length;
+  const refused = () => assert.rejects(scanner.refresh(), /1 source could not be read/);
+  await refused();
+  await refused();
+  assert.equal(lines(), 1);
+
+  await chmod(folder, 0o700);
+  await scanner.refresh();
+  await chmod(folder, 0o000);
+  await refused();
+  assert.equal(lines(), 2);
+});
+
+test("an Oh My Pi file that was read without its agent's record is Oh My Pi's from the next check", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { home, dataDir, env, agent, lock, scan } = await fixture(t);
+  // One variable gives Pi and Oh My Pi the same folder.
+  Object.assign(env, { PI_CODING_AGENT_DIR: join(home, "shared"), PI_CODING_AGENT_SESSION_DIR: join(home, "shared", "sessions") });
+  const path = join(home, "shared", "sessions", "project", "s1.jsonl");
+  await agent("a", "omp", "s1", { persistence: { provider: "omp", sessionId: "s1", nativeHandle: path } });
+  await writeAt(path, jsonl([piReply("m1", 9)]));
+  const records = join(home, ".paseo", "agents", "project");
+  await lock(records);
+  const scanner = await scan();
+  const db = new DatabaseSync(join(dataDir, "spend.db"));
+  t.after(() => db.close());
+  const kinds = () => db.prepare("SELECT kind FROM files").all().map(({ kind }) => kind);
+  assert.deepEqual(kinds(), ["pi"]);
+
+  await chmod(records, 0o700);
+  await scanner.refresh();
+  assert.deepEqual(kinds(), ["omp"]);
+  // A later check without the record does not turn it back.
+  await lock(records);
+  await assert.rejects(scanner.refresh(), /could not be read/);
+  assert.deepEqual(kinds(), ["omp"]);
+});
+
+test("an agent's pace is of what can be read, when one of its files cannot be looked at", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { claudePath, agent, lock, scan } = await fixture(t);
+  await agent("a", "claude", "s");
+  await writeAt(claudePath("s"), jsonl([claudeReply("m1", 9)]));
+  const scanner = await scan();
+  await lock(dirname(claudePath("s")));
+
+  assert.equal((await scanner.agentPace("a"))?.own.calls, 1);
+});
+
+test("an OpenCode session that cannot be stored counts as not read, beside the ones that can", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { env, openCode, scan } = await fixture(t);
+  const add = await openCode();
+  add("good", "r1", 3);
+  add("bad", "r2", 4);
+  const source = new DatabaseSync(join(env.XDG_DATA_HOME, "opencode", "opencode.db"));
+  // No date can be made of this time, so the session fails when it is stored.
+  source.prepare("UPDATE session_message SET data = json_set(data, '$.time.created', 9e15) WHERE id = 'r2'").run();
+  source.close();
+  const scanner = await scan();
+  await assert.rejects(scanner.refresh(), /1 source could not be read/);
+  const { totals, lastCheck } = await scanner.report(0);
+
+  assert.deepEqual([totals.calls, lastCheck?.failed, lastCheck?.files], [1, 1, 1]);
+});
+
+test("an agent record that cannot be read is reported once it is still broken at the next read", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { home, agent, scan } = await fixture(t);
+  const record = join(home, ".paseo", "agents", "project", "a.json");
+  await writeAt(record, '{"id": "a", "prov');
+  const scanner = await scan();
+  assert.equal((await scanner.report(0)).lastCheck?.failed, 0);
+
+  await agent("a", "claude", "s");
+  await scanner.refresh();
+
+  await writeAt(record, "{");
+  await scanner.refresh();
+  await assert.rejects(scanner.refresh(), /1 source could not be read/);
+  await agent("a", "claude", "s");
+  await scanner.refresh();
+});
+
+test("an agent record or folder without permission to read it is reported at once", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { home, agent, lock, scan } = await fixture(t);
+  await agent("a", "claude", "s");
+  const record = join(home, ".paseo", "agents", "project", "a.json");
+  await lock(record);
+  const scanner = await scan();
+  assert.equal((await scanner.report(0)).lastCheck?.failed, 1);
+
+  await chmod(record, 0o600);
+  await scanner.refresh();
+  await lock(dirname(record));
+  await assert.rejects(scanner.refresh(), /1 source could not be read/);
 });
 
 test("what a harness deletes stays counted", async (t) => {

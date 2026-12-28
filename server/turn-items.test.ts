@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import type { TimelineItem } from "./limit-stop.ts";
 import { findTurn, turnItems, type TurnPage, type TurnQuery } from "./turn-items.ts";
 
@@ -65,4 +65,32 @@ test("when an older page cannot be read, the latest one stays, without giving it
   assert.deepEqual([page, latest.entries.map(({ turnId }) => turnId)], [latest, ["t3"]]);
   assert.match(String(logged.mock.calls[0]?.arguments[0]), /connection lost/);
   assert.deepEqual(await turnItems(failing, "t1"), []);
+});
+
+/** Lets mocked time pass a second at a time, with the reads that each second ends. */
+async function seconds(t: TestContext, count: number): Promise<void> {
+  for (let second = 0; second < count; second += 1) {
+    t.mock.timers.tick(1_000);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+test("a timeline that does not answer gives no items after ten seconds", async (t) => {
+  t.mock.method(console, "error", () => {});
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let items: TimelineItem[] | null = null;
+  void turnItems(() => new Promise<TurnPage>(() => {}), "t1").then((found) => (items = found));
+  await seconds(t, 10);
+  assert.deepEqual(items, []);
+});
+
+test("the limit is for all the pages together, and the latest page is kept", async (t) => {
+  t.mock.method(console, "error", () => {});
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { refetch, reads } = timeline(["t1", "t2", "t3", "t4", "t5"]);
+  const slow = (query: TurnQuery) => new Promise<TurnPage>((resolve) => setTimeout(() => resolve(refetch(query)), 4_000));
+  let found: Awaited<ReturnType<typeof findTurn>> | null = null;
+  void findTurn(slow, "t1").then((pages) => (found = pages));
+  await seconds(t, 10);
+  assert.deepEqual([found!.page.entries[0]?.turnId, reads.length], ["t5", 2]);
 });

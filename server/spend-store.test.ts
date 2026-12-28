@@ -414,3 +414,116 @@ test("a database from a later version is used as it is", () => withStore((store,
   assert.deepEqual(reopened.paths(), ["transcript"]);
   reopened.close();
 }));
+
+/** A transcript with a row in the first tables and in one near the last, where the change is made to fail. */
+function recordedFile(store: SpendStore, dbPath: string, path: string, how: "ABORT" | "ROLLBACK" = "ABORT"): void {
+  saveFile(store, path, "claude");
+  store.recordUsage(path, entry("anthropic", null), "m");
+  store.recordTurn(path, { id: "t", startedAt: 1, endedAt: 2, durationMs: 1, outcome: "completed", model: "model" });
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TRIGGER no_delete BEFORE DELETE ON turns BEGIN SELECT RAISE(${how}, 'broken'); END;
+    CREATE TRIGGER no_update BEFORE UPDATE ON turns BEGIN SELECT RAISE(${how}, 'broken'); END;
+  `);
+  db.close();
+}
+
+function pathsIn(dbPath: string): string[] {
+  const db = new DatabaseSync(dbPath);
+  const found = ["files", "messages", "turns"].flatMap((table) =>
+    (db.prepare(`SELECT path FROM ${table}`).all() as Array<{ path: string }>).map(({ path }) => `${table}:${path}`));
+  db.close();
+  return found;
+}
+
+const WHOLE = ["files:a", "messages:a", "turns:a"];
+
+test("a move or a removal that fails in the middle changes nothing", () => withStore((store, dbPath) => {
+  recordedFile(store, dbPath, "a");
+
+  assert.throws(() => store.move("a", "b"), /broken/);
+  assert.deepEqual(pathsIn(dbPath), WHOLE);
+  assert.throws(() => store.forget("a"), /broken/);
+  assert.deepEqual(pathsIn(dbPath), WHOLE);
+  store.close();
+}));
+
+test("inside an open transaction, one that fails takes back only its own changes", () => withStore(async (store, dbPath) => {
+  recordedFile(store, dbPath, "a");
+
+  await store.transaction(async () => {
+    saveFile(store, "other", "claude");
+    assert.throws(() => store.move("a", "b"), /broken/);
+    assert.throws(() => store.forget("a"), /broken/);
+  });
+
+  assert.deepEqual(pathsIn(dbPath).sort(), ["files:a", "files:other", "messages:a", "turns:a"]);
+  store.close();
+}));
+
+test("a removal inside a transaction that is taken back is taken back with it", () => withStore(async (store, dbPath) => {
+  saveFile(store, "a", "claude");
+
+  await assert.rejects(store.transaction(async () => {
+    store.forget("a");
+    throw new Error("later");
+  }), /later/);
+
+  assert.deepEqual(pathsIn(dbPath), ["files:a"]);
+  store.close();
+}));
+
+// On a full disk or an I/O error SQLite can end the whole transaction by itself. RAISE(ROLLBACK) does the same.
+test("the first error is the one that is thrown when SQLite has ended the transaction", () => withStore((store, dbPath) => {
+  recordedFile(store, dbPath, "a", "ROLLBACK");
+
+  assert.throws(() => store.move("a", "b"), /broken/);
+  assert.throws(() => store.forget("a"), /broken/);
+  assert.deepEqual(pathsIn(dbPath), WHOLE);
+  store.close();
+}));
+
+test("so it is inside an open transaction, and the next one works", () => withStore(async (store, dbPath) => {
+  recordedFile(store, dbPath, "a", "ROLLBACK");
+
+  for (const change of [() => store.move("a", "b"), () => store.forget("a")]) {
+    await assert.rejects(store.transaction(async () => {
+      saveFile(store, "other", "claude");
+      change();
+    }), /broken/);
+  }
+  assert.deepEqual(pathsIn(dbPath), WHOLE);
+  await store.transaction(async () => saveFile(store, "other", "claude"));
+
+  assert.ok(pathsIn(dbPath).includes("files:other"));
+  store.close();
+}));
+
+test("so it is for a write of the transaction itself", () => withStore(async (store, dbPath) => {
+  const db = new DatabaseSync(dbPath);
+  db.exec("CREATE TRIGGER no_insert BEFORE INSERT ON turns BEGIN SELECT RAISE(ROLLBACK, 'broken'); END");
+  db.close();
+
+  await assert.rejects(store.transaction(async () => {
+    saveFile(store, "a", "claude");
+    store.recordTurn("a", { id: "t", startedAt: 1, endedAt: 2, durationMs: 1, outcome: "completed", model: "model" });
+  }), /broken/);
+
+  assert.deepEqual(pathsIn(dbPath), []);
+  store.close();
+}));
+
+test("so it is for an upgrade", () => withStore((store, dbPath) => {
+  store.close();
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    DROP TABLE calls; DROP TABLE turns; ALTER TABLE tools DROP COLUMN call_id; ALTER TABLE bash_commands DROP COLUMN call_id;
+    ALTER TABLE files DROP COLUMN turn;
+    PRAGMA user_version = 10;
+    INSERT INTO files VALUES ('a', 'claude', 's', 'main', '/workspace', 1, 1, 1, '', 0);
+    CREATE TRIGGER no_update BEFORE UPDATE ON files BEGIN SELECT RAISE(ROLLBACK, 'broken'); END;
+  `);
+  db.close();
+
+  assert.throws(() => new SpendStore(dbPath), /broken/);
+}));

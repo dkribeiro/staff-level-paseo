@@ -10,7 +10,7 @@ import { listInventory, type Inventory, type InventoryItem } from "./review-inve
 import { acceptAsks, providerProfiles, skillRecorder, whyNoOwnAgent } from "./review-limited-agent.ts";
 import { ReviewLock } from "./review-lock.ts";
 import { listMaterial } from "./review-material.ts";
-import { ReviewStore, type StoredProposal } from "./review-store.ts";
+import { ReviewStore, type ReviewFile, type StoredProposal } from "./review-store.ts";
 import { reviewDesk, type ReviewDesk } from "./review-tools.ts";
 import {
   deletionText,
@@ -42,6 +42,7 @@ const RETRY_MS = DAY_MS;
 const PATIENCE_MS = 20_000;
 
 const NO_HELPER = "Pick a helper model in setup: the weekly review does not run without one.";
+const NAMES = new Intl.ListFormat("en-GB");
 const NOTES_FOLDER = "Only summaries and reviews in _notes/agents are read: those of a project that names another notes folder are not.";
 
 export interface WeeklyReviewDeps {
@@ -60,14 +61,26 @@ export interface WeeklyReviewDeps {
   patienceMs?: number;
 }
 
+/** What a look at the machine is about: everything, for a review, or only these deletions. */
+type Scope = "all" | readonly StoredProposal[];
+
 /** What one look at the machine found. */
 interface Stock {
+  scope: Scope;
+  now: number;
   features: Features;
   roots: string[];
   inventory: Inventory;
+  /** Empty, like `ran`, when there is no deletion to look at. */
   records: Records;
   /** The providers whose agents ran while an unused item was going unused. */
   ran: Set<string>;
+}
+
+const NO_RECORDS: Records = { usage: [], mentions: new Map(), commandLinesSince: null };
+
+function isOpenDeletion({ state, kind }: StoredProposal): boolean {
+  return state === "open" && kind.startsWith("delete-");
 }
 
 function message(error: unknown): string {
@@ -75,8 +88,17 @@ function message(error: unknown): string {
 }
 
 function isDue({ review, installedAt }: Features, lastAttemptAt: string | null, now: number): boolean {
-  if (!review.enabled || now - time(review.lastRunAt ?? installedAt) < WEEK_MS) return false;
-  return lastAttemptAt === null || now - time(lastAttemptAt) >= RETRY_MS;
+  // Both directions: a time from a clock that was ahead must not hold the review back until then.
+  const isWithin = (at: string, ms: number) => Math.abs(now - time(at)) < ms;
+  if (!review.enabled || isWithin(review.lastRunAt ?? installedAt, WEEK_MS)) return false;
+  return lastAttemptAt === null || !isWithin(lastAttemptAt, RETRY_MS);
+}
+
+/** Another instance may do the review by now. */
+class LostLockError extends Error {
+  constructor() {
+    super("it took more than an hour until its agent could start, for example because the computer slept. If it is still due, it is tried again within the hour.");
+  }
 }
 
 export class WeeklyReview {
@@ -122,7 +144,7 @@ export class WeeklyReview {
     await this.cycles;
   }
 
-  /** Takes stock, and runs the review when a week has passed. Never rejects. */
+  /** Runs the review when a week has passed, and else keeps up with what is there. Never rejects. */
   tick(): Promise<void> {
     return this.cycle();
   }
@@ -152,7 +174,7 @@ export class WeeklyReview {
   /** What the review cannot do, and what the last run left out. */
   private async notes(
     provider: string,
-    { leftOut, unread, unchecked }: { leftOut: number; unread: string | null; unchecked: string | null },
+    { leftOut, links, unread, unchecked }: Pick<ReviewFile, "leftOut" | "links" | "unread" | "unchecked">,
   ): Promise<string[]> {
     const skipped = [
       ...(unread === null ? [] : [`No deletions were proposed in the last run: the newest usage could not be read. ${unread}`]),
@@ -162,7 +184,8 @@ export class WeeklyReview {
     const problem = await whyNoOwnAgent(this.deps.paseo, provider).catch(() => null);
     if (problem) return [...skipped, `${problem} Unused skills and tools are still found, without an agent.`];
     const cut = leftOut > 0 ? [`${leftOut} older summaries and reviews were not read: a run takes the newest ones.`] : [];
-    return [...skipped, ...cut, NOTES_FOLDER];
+    const linked = links.length > 0 ? [`Links are not followed, so what these lead to was not read: ${NAMES.format(links)}.`] : [];
+    return [...skipped, ...cut, ...linked, NOTES_FOLDER];
   }
 
   /** Starts a run now, unless one is going on, and answers at once: `read` says how it goes. */
@@ -198,7 +221,7 @@ export class WeeklyReview {
   private cycle(): Promise<void> {
     this.cycles = this.cycles.then(async () => {
       try {
-        await this.locked();
+        await this.next();
       } catch (error) {
         this.problem = `The weekly review failed: ${message(error)}`;
         console.error(`[staff-level-paseo] ${this.problem}`);
@@ -209,24 +232,56 @@ export class WeeklyReview {
     return this.cycles;
   }
 
-  private async locked(): Promise<void> {
+  private async next(): Promise<void> {
     if (this.stopping.signal.aborted) return;
-    const held = await this.lock.acquire(this.request !== null);
+    if (!(await this.wanted())) return this.keepUp();
+    await this.holding(true, async () => {
+      // Another instance can have done it by now.
+      if (await this.wanted()) await this.reviewNow();
+    });
+  }
+
+  /** Whether a review was asked for or is due, and can run. */
+  private async wanted(): Promise<boolean> {
+    const [features, { lastAttemptAt }] = await Promise.all([this.deps.features.read(), this.store.read()]);
+    return features.helper !== null && (this.request !== null || isDue(features, lastAttemptAt, this.now()));
+  }
+
+  /**
+   * The hourly look. It notes which skills and tools there are, because "not used for two weeks" counts from
+   * then, also for a user who chooses a model later. The usage records are read only for the deletions that
+   * wait for an answer. The lock is held only to write that down.
+   */
+  private async keepUp(): Promise<void> {
+    const { proposals } = await this.store.read();
+    const stock = await this.look(proposals.filter(isOpenDeletion));
+    await this.holding(false, async () => {
+      await this.note(stock);
+      this.problem = null;
+    });
+  }
+
+  private async reviewNow(): Promise<void> {
+    this.reviewing = true;
+    this.request = null;
+    // Deletions are proposed only from records that have what was used until now.
+    const unread = await this.deps.spend.refresh().then(() => null, message);
+    const stock = await this.look("all");
+    // Both can take long, and the computer can sleep.
+    if (!(await this.lock.isMine())) throw new LostLockError();
+    await this.note(stock);
+    this.problem = null;
+    await this.review(stock, unread);
+  }
+
+  /** Does nothing while another instance has the lock. */
+  private async holding(reviewing: boolean, work: () => Promise<void>): Promise<void> {
+    const held = await this.lock.acquire(reviewing);
     if (!held) return;
     try {
       // Its run is over, and the review tools no longer answer it.
       if (held.orphan) await this.archive(held.orphan);
-      const stock = await this.takeStock();
-      this.problem = null;
-      const { lastAttemptAt } = await this.store.read();
-      const asked = this.request !== null;
-      if (!stock.features.helper || !(asked || isDue(stock.features, lastAttemptAt, this.now()))) return;
-      this.reviewing = true;
-      this.request = null;
-      await this.lock.note({ reviewing: true });
-      // Deletions are proposed only from records that have what was used until now.
-      const unread = await this.deps.spend.refresh().then(() => null, message);
-      await this.review(unread === null ? await this.takeStock() : stock, unread);
+      await work();
     } finally {
       await this.lock.release();
     }
@@ -303,20 +358,24 @@ export class WeeklyReview {
     return times.length > 0 ? Math.max(...times) : null;
   }
 
-  /**
-   * Notes what is new, and withdraws or rewords the deletions that no longer hold as they are. With `only`,
-   * it looks at that one proposal and leaves the others as they are: an Accept must not take long.
-   */
-  private async takeStock(only?: StoredProposal): Promise<Stock> {
+  /** Changes nothing. */
+  private async look(scope: Scope): Promise<Stock> {
     const [features, roots, exclude] = await Promise.all([
       this.deps.features.read(),
       this.roots(),
       this.installedByPlugin(),
     ]);
     const inventory = await listInventory({ home: this.home, env: this.env, roots, exclude });
-    const records = await this.records(inventory.items, only ? this.itemsOf(only, inventory.items) : inventory.items);
+    const wanted = scope === "all" ? inventory.items : scope.flatMap((proposal) => this.itemsOf(proposal, inventory.items));
+    // Each item wanted here is a search of the whole history.
+    const records = scope.length === 0 ? NO_RECORDS : await this.records(inventory.items, wanted);
     const now = this.now();
-    const ran = await this.providersRun(now - UNUSED_AFTER_MS);
+    const ran = scope.length === 0 ? new Set<string>() : await this.providersRun(now - UNUSED_AFTER_MS);
+    return { scope, now, features, roots, inventory, records, ran };
+  }
+
+  /** Notes what is new, and withdraws or rewords the deletions in the scope that no longer hold as they are. */
+  private async note({ scope, now, features, inventory, records, ran }: Stock): Promise<void> {
     const complete = inventory.problems.length === 0;
     const paths = inventory.items.flatMap((item) => item.paths.map((path) => pathKey(item, path)));
     await this.store.update((file) => {
@@ -327,7 +386,7 @@ export class WeeklyReview {
       for (const key of paths) known[key] ??= new Date(now).toISOString();
       const context = { ...records, known, keep: features.keep, ran, now };
       const current = (proposal: StoredProposal): StoredProposal[] => {
-        if (proposal.state !== "open" || !proposal.kind.startsWith("delete-") || (only && proposal.id !== only.id)) return [proposal];
+        if (!isOpenDeletion(proposal) || (scope !== "all" && !scope.some(({ id }) => id === proposal.id))) return [proposal];
         const used = this.lastUseOf(proposal, inventory.items, records);
         if (used !== null && now - used <= UNUSED_AFTER_MS) return [];
         const [item] = this.itemsOf(proposal, inventory.items);
@@ -336,10 +395,9 @@ export class WeeklyReview {
         const text = deletionText(item, context);
         return text ? [{ ...proposal, ...text }] : [];
       };
-      const unchecked = only ? file.unchecked : notChecked(inventory.items, context);
+      const unchecked = scope === "all" ? notChecked(inventory.items, context) : file.unchecked;
       return { ...file, known, unchecked, proposals: file.proposals.flatMap(current) };
     });
-    return { features, roots, inventory, records, ran };
   }
 
   private async review({ features, roots, inventory, records, ran }: Stock, unread: string | null): Promise<void> {
@@ -368,8 +426,11 @@ export class WeeklyReview {
       failure = [...inventory.problems, ...unreadNotes].join(" ") || null;
       await this.deps.features.update((value) => ({ ...value, review: { ...value.review, lastRunAt: started } }));
     } catch (error) {
-      if (this.stopping.signal.aborted) {
-        await this.store.update((file) => ({ ...file, lastAttemptAt: before.lastAttemptAt }));
+      const lost = error instanceof LostLockError;
+      if (lost || this.stopping.signal.aborted) {
+        // It stays due, unless another instance has begun since.
+        await this.store.update((file) => (file.lastAttemptAt === started ? { ...file, lastAttemptAt: before.lastAttemptAt } : file));
+        if (lost) throw error;
         return;
       }
       failure = message(error);
@@ -384,8 +445,8 @@ export class WeeklyReview {
     if (!helper || await whyNoOwnAgent(this.deps.paseo, helper.provider)) return [];
     // A week, or longer when the last run is older than that.
     const since = Math.min(now - WEEK_MS, review.lastRunAt ? time(review.lastRunAt) : now);
-    const [{ files, leftOut, problems }, usage] = await Promise.all([listMaterial(roots, since), this.deps.spend.usage(since)]);
-    await this.store.update((file) => ({ ...file, leftOut }));
+    const [{ files, leftOut, links, problems }, usage] = await Promise.all([listMaterial(roots, since), this.deps.spend.usage(since)]);
+    await this.store.update((file) => ({ ...file, leftOut, links }));
     if (files.length === 0 && usage.length === 0) return problems;
     const session = this.desk.open({ files, leftOut, usage, inventory: inventory.items, store: this.store, home: this.home, now: this.now });
     try {
@@ -397,7 +458,10 @@ export class WeeklyReview {
         cwd: join(this.deps.dataDir, "review-agent"),
         runId: randomUUID(),
         signal: this.stopping.signal,
-        onAgent: (agentId) => this.lock.note({ agentId }),
+        // The run archives its agent when this rejects.
+        onAgent: async (agentId) => {
+          if (!(await this.lock.note({ agentId }))) throw new LostLockError();
+        },
       });
     } finally {
       session.close();
@@ -450,7 +514,12 @@ export class WeeklyReview {
     const read = this.deps.spend.refresh().catch((error: unknown) => {
       throw new Error(`Not done: the newest usage could not be read, so "${proposal.target}" cannot be checked. ${message(error)}`);
     });
-    const { inventory, records } = await this.inTime(read.then(() => this.takeStock(proposal)));
+    const { inventory, records } = await this.inTime(read.then(async () => {
+      // Only this one: an Accept must not take long.
+      const stock = await this.look([proposal]);
+      await this.note(stock);
+      return stock;
+    }));
     const found = (await this.store.read()).proposals.find((entry) => entry.id === proposal.id);
     if (!found) {
       const used = this.lastUseOf(proposal, inventory.items, records);

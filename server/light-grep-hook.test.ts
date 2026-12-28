@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
+import { FeaturesStore } from "./features.ts";
+import { lightGrepLaunch } from "./light-grep.ts";
 import { agentRefusal } from "./light-grep/claude/agent-model.mjs";
 import { shorterResult } from "./light-grep/omp.mjs";
 import openCode, { shorterText } from "./light-grep/opencode/server.js";
@@ -147,4 +149,31 @@ test("Oh My Pi's grep changes only when every match is in Markdown", () => {
   assert.equal(result("docs/a.md")?.content[0]?.text, `${TOOL_NOTICE}\ndocs/a.md: When to read: before a release (2 matches)`);
   assert.equal(result("docs/a.md", "a.ts"), undefined);
   assert.equal(result(), undefined);
+});
+
+test("Claude's subagents need a model only while the model rule is on, also in an agent that is open", async () => {
+  const dataDir = join(root, "data with space");
+  const pluginDir = async () => fileURLToPath(new URL("..", import.meta.url));
+  const { env = {} } = await lightGrepLaunch({ provider: "claude", env: {} }, { enabled: true, pluginDir, dataDir, platform: "darwin", environment: {} });
+  const installed = env.CLAUDE_CODE_PLUGIN_DIRS ?? "";
+  const { hooks } = JSON.parse(readFileSync(join(installed, "hooks/hooks.json"), "utf8"));
+  /** What the installed hook says to a subagent without a model, run as Claude Code runs it, with one launch's settings. */
+  const decision = () => {
+    const printed = execFileSync("/bin/sh", ["-c", hooks.PreToolUse[0].hooks[0].command], {
+      input: JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Agent", cwd: root, tool_input: { prompt: "x" } }),
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: root, CLAUDE_PLUGIN_ROOT: installed, ...env },
+    });
+    return printed === "" ? "goes on" : JSON.parse(printed).hookSpecificOutput.permissionDecision;
+  };
+  const features = new FeaturesStore(dataDir);
+  const rule = (requireModel: boolean) => features.update((saved) => ({ ...saved, requireModel }));
+
+  assert.equal(decision(), "deny", "without a file");
+  await rule(false);
+  assert.equal(decision(), "goes on");
+  await rule(true);
+  assert.equal(decision(), "deny");
+  writeFileSync(join(dataDir, "features.json"), "{ half");
+  assert.equal(decision(), "deny", "with a file that cannot be read");
 });

@@ -56,13 +56,41 @@ function exhaustedResetTimes(windows: readonly CountingWindow[], now: number): n
   });
 }
 
+/** A window that is known to be so long that it never pauses early. */
+function tooLong(window: UsageWindow): boolean {
+  return (window.durationMinutes ?? 0) > LONGEST_KNOWN_EARLY_PAUSE_MINUTES;
+}
+
+/** Over the threshold, in a window whose length allows an early pause. */
 function breaches(window: UsageWindow, rule: EarlyPauseRule, now: number): boolean {
   const reset = futureTime(window.resetsAt, now);
-  if (reset === null || resetsSoon(window, now) || (window.usedPct ?? 0) < rule.thresholdPct) return false;
-  const length = window.durationMinutes ?? null;
-  return length === null
-    ? reset - now <= rule.longestEarlyPauseHours * HOUR_MS
-    : length <= LONGEST_KNOWN_EARLY_PAUSE_MINUTES;
+  if (reset === null || tooLong(window) || (window.usedPct ?? 0) < rule.thresholdPct) return false;
+  return window.durationMinutes != null || reset - now <= rule.longestEarlyPauseHours * HOUR_MS;
+}
+
+/**
+ * Whether the reading shows that an early pause can end before its time: the window that caused it is there and
+ * below the threshold. Without its id, as an older version saved it, every window that could have caused it.
+ */
+export function recovered(
+  reports: readonly UsageProvider[],
+  windowId: string | undefined,
+  model: string | null,
+  rule: EarlyPauseRule,
+  now: number,
+): boolean {
+  const showsRoom = (report: UsageProvider) => {
+    const causes = windowId === undefined
+      ? currentWindows([report], model).map(({ window }) => window).filter((window) => !tooLong(window))
+      : report.windows.filter((window) => window.id === windowId);
+    // A gap in the reading is no good news.
+    return report.status === "available" && causes.length > 0
+      && causes.every(({ usedPct }) => usedPct !== null && usedPct < rule.thresholdPct);
+  };
+  return reports.length > 0 && reports.every(showsRoom)
+    // Another window can hold it too, also shortly before its reset, when no new pause starts.
+    && !currentWindows(reports, model).some(({ window }) => breaches(window, rule, now))
+    && exhaustedReset(reports, model, now) === null;
 }
 
 export function earlyPause(
@@ -73,7 +101,7 @@ export function earlyPause(
 ): { reportId: string; window: UsageWindow; resumeAfter: string } | null {
   const counting = currentWindows(reports, model);
   const breached = counting
-    .filter(({ window }) => breaches(window, rule, now))
+    .filter(({ window }) => breaches(window, rule, now) && !resetsSoon(window, now))
     .map((entry) => ({ ...entry, reset: Date.parse(entry.window.resetsAt ?? "") }))
     .sort((a, b) => b.reset - a.reset);
   const latest = breached[0];

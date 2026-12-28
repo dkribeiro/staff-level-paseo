@@ -1,10 +1,10 @@
 import { useRpc } from "@getpaseo/plugin/client";
-import { SettingsCard, SettingsRow, SettingsSection } from "@getpaseo/plugin/client/ui";
+import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
 import { installSkillRpc, keepSkillRpc, type SkillStatus } from "../shared/features";
-import { useRefreshSetup } from "./setup-data";
+import { useRefreshSetup, useSaveSetup } from "./setup-data";
 import { Button, Buttons, Failure, type Theme } from "./setup-ui";
-import { homePath, skillRows, type SkillAction, type SkillRow } from "./setup-view";
+import { copySkillsHint, homePath, skillRows, type SkillAction, type SkillRow } from "./setup-view";
 
 const ACTION_LABELS: Record<SkillAction, string> = {
   install: "Install",
@@ -13,7 +13,16 @@ const ACTION_LABELS: Record<SkillAction, string> = {
   keep: "Keep",
 };
 
-export function SkillsStep({ theme, skills, home }: { theme: Theme; skills: SkillStatus[]; home: string }) {
+interface Props {
+  theme: Theme;
+  skills: SkillStatus[];
+  home: string;
+  /** Whether the plugin copies skills by itself and asks about them. */
+  on: boolean;
+}
+
+export function SkillsStep({ theme, skills, home, on }: Props) {
+  const save = useSaveSetup();
   const installSkill = useRpc(installSkillRpc);
   const keepSkill = useRpc(keepSkillRpc);
   const refresh = useRefreshSetup();
@@ -31,10 +40,17 @@ export function SkillsStep({ theme, skills, home }: { theme: Theme; skills: Skil
   return (
     <SettingsSection title="Skills">
       <SettingsCard>
+        <SettingsSwitch
+          label="Copy the plugin's skills"
+          hint={copySkillsHint(on)}
+          value={on}
+          disabled={save.isPending}
+          onValueChange={(copySkills) => save.mutate({ copySkills })}
+        />
         {skills.length === 0 ? <SettingsRow label="No skills to show" /> : (
-          <SettingsRow label="The plugin puts its three skills here" hint={folders.map((folder) => homePath(folder, home)).join("\n")} />
+          <SettingsRow label="The folders for its three skills" hint={folders.map((folder) => homePath(folder, home)).join("\n")} />
         )}
-        {skillRows(skills).map((row) => (
+        {skillRows(skills, home).map((row) => (
           <SettingsRow
             key={row.key}
             label={row.name}
@@ -57,7 +73,7 @@ export function SkillsStep({ theme, skills, home }: { theme: Theme; skills: Skil
           </SettingsRow>
         ))}
       </SettingsCard>
-      <Failure theme={theme} error={answer.error} />
+      <Failure theme={theme} error={answer.error ?? save.error} />
     </SettingsSection>
   );
 }

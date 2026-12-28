@@ -25,6 +25,8 @@ interface ScanResult {
   sessions: number;
   changed: number;
   calls: number;
+  /** Sessions that could not be stored, so their use is missing. */
+  failed: number;
 }
 
 interface SessionRow {
@@ -250,8 +252,12 @@ export class OpenCodeSpend {
 
   /** Reads all sessions, or one with its subagents. A fork is read after its original, whose replies it has copies of. */
   private async read(store: SpendStore, onlyRoot: string | null): Promise<ScanResult> {
-    const result: ScanResult = { status: "ok", sessions: 0, changed: 0, calls: 0 };
-    if (!(await stat(this.dbPath).catch(() => null))) return { ...result, status: "missing" };
+    const result: ScanResult = { status: "ok", sessions: 0, changed: 0, calls: 0, failed: 0 };
+    const found = await stat(this.dbPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!found) return { ...result, status: "missing" };
     let source: Source;
     try {
       source = openSource(this.dbPath);
@@ -322,6 +328,7 @@ export class OpenCodeSpend {
           result.calls += calls;
         } catch (error) {
           if (isDatabaseBusy(error)) throw error;
+          result.failed += 1;
           console.error(`[staff-level-paseo] cannot store ${path}`, error);
         }
       }

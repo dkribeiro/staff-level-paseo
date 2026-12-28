@@ -1,13 +1,13 @@
 // The only tools the review agent has: read the material, and submit a proposal that is checked here.
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import type { InventoryItem } from "./review-inventory.ts";
-import type { MaterialFile } from "./review-material.ts";
+import { readMaterial, type MaterialFile } from "./review-material.ts";
 import type { ReviewStore, StoredProposal } from "./review-store.ts";
 import { hasHiddenText, hasHiddenTextInLines } from "./review-text.ts";
 import { time } from "./review-unused.ts";
 import type { UsageItem } from "./spend-uses.ts";
+import { withTimeLimit } from "./time-limit.ts";
 import type { UsageTool } from "./tools.ts";
 
 const MAX_PROPOSALS = 3;
@@ -62,11 +62,14 @@ export interface ReviewDesk {
 
 /** The tool group of the review agent. */
 export const REVIEW_JOB = "review";
-const NOT_RUNNING = "No review is running for this agent.";
+const NOT_RUNNING = "No review is running for this agent. If you have just started, call this tool again.";
+/** How long a call waits for Paseo to name the run's agent. Without an end, a create that hangs would block the caller. */
+const AGENT_WAIT_MS = 20_000;
 
 interface OpenRun extends ReviewMaterialContext {
   usageRefs: ReadonlySet<string>;
-  agentId: string | null;
+  /** The id of the run's agent, once Paseo has told it; null when there is none. */
+  agent: Promise<string | null>;
   calls: number;
   added: number;
 }
@@ -114,8 +117,11 @@ async function listMaterial({ files, leftOut = 0, inventory, store }: OpenRun): 
 }
 
 async function readReviewFile({ files }: OpenRun, path: string): Promise<string> {
-  if (!files.some((file) => file.path === path)) return "That path is not in the list from list_review_material.";
-  const content = await readFile(path, "utf8");
+  const file = files.find((entry) => entry.path === path);
+  if (!file) return "That path is not in the list from list_review_material.";
+  // The file can have changed since it was listed.
+  const content = await readMaterial(file);
+  if (content === null) return "This file is gone, or a link leads out of the workspace. Go on with the next one.";
   const cut = content.length > MAX_FILE_CHARS ? "\n[cut: the file is longer]" : "";
   return `${DATA_NOTE}\n\n${content.slice(0, MAX_FILE_CHARS)}${cut}`;
 }
@@ -160,8 +166,12 @@ async function submit(run: OpenRun, idea: Idea): Promise<string> {
   return dropped.length > 0 ? `Saved. These links do not exist and were dropped: ${dropped.join(", ")}` : "Saved.";
 }
 
-export function reviewDesk(): ReviewDesk {
+export function reviewDesk(agentWaitMs = AGENT_WAIT_MS): ReviewDesk {
   let current: OpenRun | null = null;
+  /** Whether this agent is the run's. False when Paseo has not named that one in time. */
+  const isAgentOf = async (open: OpenRun, agentId: string | null) => (
+    agentId !== null && agentId === await withTimeLimit(open.agent, agentWaitMs).catch(() => null)
+  );
 
   const tool = <Input extends z.ZodType>(
     name: string,
@@ -176,8 +186,8 @@ export function reviewDesk(): ReviewDesk {
     group: REVIEW_JOB,
     run: async (value, agentId) => {
       const open = current;
-      // The agent's id is known once it is created, which can be after its first call.
-      if (!open || (open.agentId && agentId && agentId !== open.agentId)) return { text: NOT_RUNNING };
+      // The agent's id is known once it is created, which can be after its first call: that call waits.
+      if (!open || !(await isAgentOf(open, agentId)) || open !== current) return { text: NOT_RUNNING };
       open.calls += 1;
       return { text: await run(open, input.parse(value)) };
     },
@@ -201,15 +211,18 @@ export function reviewDesk(): ReviewDesk {
       tool("submit_proposal", "Propose one new or changed tool or skill to the user. At most three in a run.", ideaSchema, submit),
     ],
     open(context) {
-      const run: OpenRun = { ...context, usageRefs: new Set(context.usage.map(usageRef)), agentId: null, calls: 0, added: 0 };
+      let setAgent: (agentId: string | null) => void = () => {};
+      const agent = new Promise<string | null>((resolve) => {
+        setAgent = resolve;
+      });
+      const run: OpenRun = { ...context, usageRefs: new Set(context.usage.map(usageRef)), agent, calls: 0, added: 0 };
       current = run;
       return {
         calls: () => run.calls,
         added: () => run.added,
-        setAgent: (agentId) => {
-          run.agentId = agentId;
-        },
+        setAgent,
         close: () => {
+          setAgent(null);
           if (current === run) current = null;
         },
       };

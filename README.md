@@ -15,7 +15,7 @@ A [Paseo](https://paseo.sh) plugin that gives every coding agent the working rul
 | Feature | What it does |
 |---|---|
 | Working rules | Every agent is told to prove its claims or mark them `(no evidence)`, to get a review from another vendor or model, and to write a summary at the end |
-| Model choice | An agent that is created without a model is refused, with a message that asks for one that fits the task |
+| Model choice | An agent that is created without a model is refused, with a message that asks for one that fits the task. You can switch this off |
 | Skills | `work-director`, `orchestrate` and `agent-summary`, for leading several agents and keeping track of their work |
 | Records | Tokens, API-equivalent cost, duration, tool calls, commands, skills and subagents, by provider, model, skill, project and agent |
 | Usage guard | Tells agents to pause at 90% of a usage window of up to 24 hours, and resumes them after the reset. An agent that a longer limit stopped, such as a weekly one, is resumed too. It needs a provider whose usage Paseo can read |
@@ -40,14 +40,14 @@ paseo plugin add github:dkribeiro/staff-level-paseo
 These are on from the start:
 
 - **Reviews use more of your limits.** Each agent is told to start a reviewer, on another vendor's model if you have one, and to give it the task and the changes. You cannot turn off this rule alone.
-- **Schedules without a model stop working.** A saved schedule that starts a new agent without a model fails at its next run. The setup lists these schedules and can set a model.
+- **Schedules without a model stop working.** A saved schedule that starts a new agent without a model fails at its next run. The setup lists these schedules and can set a model. To let agents start without a model again, turn off **Refuse agents without a model** on the setup screen.
 - **Agents can move to another provider.** Near a limit, an agent can continue on another provider that you use, and take its conversation with it. To stop this, turn off **Give agents pacing tools** in the plugin's Usage settings; agents that are already open can keep the tools.
 - **Lite agents do not ask for permission.** A Claude agent whose title starts with `lite:` gets a shell in bypass mode, also when another agent starts it. To stop this, turn off **Always run lite agents in bypass mode** in the same settings.
 - **Sessions outside Paseo are counted too.** The plugin reads the session files of Claude Code, Codex, OpenCode, Pi and Oh My Pi on the machine, also old ones.
 
 ## First start
 
-Press the notification to open the setup. If you miss it, open the Command Center and choose **Set up Staff Level Paseo**. Pick a model and press **Set up with an agent**, or use the form. Both save the same settings.
+Press the notification to open the setup. If you miss it, open the Command Center and choose **Set up Staff Level Paseo**. Pick a model and press **Set up with an agent**, or use the form. Both save the same settings. The agent cannot replace a skill or install the superpowers skills by itself: the screen shows you a button for that.
 
 ![The setup screen](assets/screenshot-setup.png)
 
@@ -57,7 +57,7 @@ To see the records, choose **Open token usage** in the Command Center, or press 
 
 ## What it changes on your machine
 
-- **Skills:** it copies its three skills to `~/.claude/skills` and `~/.agents/skills` where they are missing (Claude's folder is the one in `CLAUDE_CONFIG_DIR`, if you set it). It replaces a copy that you changed only when you say so, and makes a backup first.
+- **Skills:** it copies its three skills to `~/.claude/skills` and `~/.agents/skills` where they are missing (Claude's folder is the one in `CLAUDE_CONFIG_DIR`, if you set it). It replaces a copy that you changed only when you press a button for it, and makes a backup first. The first start copies them before you can choose. To undo that, delete the copies that the setup screen shows as installed; the plugin does not copy them again. Keep one that it shows as not from this plugin: that skill is your own. If you also turn off **Copy the plugin's skills** on the setup screen, it asks nothing about them any more.
 - **Its own data:** in `plugin-data/staff-level-paseo` in Paseo's home folder, normally `~/.paseo`.
 - **Your projects:** agents write their summaries to `_notes/agents/` in the project they work in.
 - **Your Markdown files:** only if you turn light grep on and choose folders. It then adds one line at the top of each file.

@@ -1,4 +1,4 @@
-// Refuses a new agent whose model nobody chose.
+// Refuses a new agent whose model nobody chose, unless the user switched that off.
 import type { PluginHookRequests } from "@getpaseo/plugin/server";
 import { isMarked } from "./marks.ts";
 import { withTimeLimit } from "./time-limit.ts";
@@ -51,8 +51,9 @@ async function hasNoModels(listModels: () => Promise<ModelList>, waitMs: number)
 export async function requireModel(
   { config, metadata }: CreateRequest,
   listModels: () => Promise<ModelList>,
+  isOn: () => Promise<boolean>,
   waitMs = MODELS_WAIT_MS,
 ): Promise<void> {
-  if (isChosen(config.model) || isMarked(metadata) || await hasNoModels(listModels, waitMs)) return;
+  if (isChosen(config.model) || isMarked(metadata) || !(await isOn()) || await hasNoModels(listModels, waitMs)) return;
   throw new ModelNotChosenError(config.provider);
 }

@@ -360,7 +360,7 @@ export class SpendStore {
       if (found === OLDEST_KEPT_VERSION) this.forgetWrongPrograms();
       this.db.exec(`PRAGMA user_version = ${Math.max(found, SCHEMA_VERSION)}; COMMIT;`);
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      this.takeBack("ROLLBACK");
       throw error;
     }
   }
@@ -394,11 +394,39 @@ export class SpendStore {
   }
 
   forget(path: string): void {
-    for (const table of TABLES) this.db.prepare(`DELETE FROM ${table} WHERE path = ?`).run(path);
+    this.allOrNothing(() => {
+      for (const table of TABLES) this.db.prepare(`DELETE FROM ${table} WHERE path = ?`).run(path);
+    });
   }
 
   move(path: string, newPath: string): void {
-    for (const table of TABLES) this.db.prepare(`UPDATE ${table} SET path = ? WHERE path = ?`).run(newPath, path);
+    this.allOrNothing(() => {
+      for (const table of TABLES) this.db.prepare(`UPDATE ${table} SET path = ? WHERE path = ?`).run(newPath, path);
+    });
+  }
+
+  /** A savepoint, unlike BEGIN, also works inside an open transaction. */
+  private allOrNothing(work: () => void): void {
+    this.db.exec("SAVEPOINT all_or_nothing");
+    try {
+      work();
+      this.db.exec("RELEASE all_or_nothing");
+    } catch (error) {
+      this.takeBack("ROLLBACK TO all_or_nothing; RELEASE all_or_nothing");
+      throw error;
+    }
+  }
+
+  /**
+   * Takes back what was begun, after an error. On some errors, such as a full disk, SQLite has done that
+   * itself, and then there is nothing left to take back: the first error is the one to pass on.
+   */
+  private takeBack(sql: string): void {
+    try {
+      this.db.exec(sql);
+    } catch {
+      // Should a transaction still be open, the next BEGIN fails and says so.
+    }
   }
 
   paths(): string[] {
@@ -457,12 +485,18 @@ export class SpendStore {
       await work();
       this.db.exec("COMMIT");
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      this.takeBack("ROLLBACK");
       throw error;
     } finally {
       this.inTransaction = false;
       this.writeEventsAfterTransaction();
     }
+  }
+
+  /** A file that was recorded as Pi's and is Oh My Pi's. */
+  turnOutToBeOmp(path: string): void {
+    this.db.prepare("UPDATE files SET kind = 'omp' WHERE path = ?").run(path);
+    this.db.prepare("UPDATE OR IGNORE originals SET kind = 'omp' WHERE path = ?").run(path);
   }
 
   saveFile(state: FileState): void {

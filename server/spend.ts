@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { AgentRow, ProviderRow, Tokens, TokenSummary, ToolRow, SpendReport, SpendRow } from "../shared/spend";
 import { isLiteTitle } from "../shared/lite.ts";
 import { accountName } from "../shared/provider-name.ts";
@@ -142,17 +142,29 @@ function projectOf(cwd: string): string {
   return basename(cwd.split("/.worktrees/")[0] ?? cwd);
 }
 
-async function walk(root: string, accept: (path: string) => boolean): Promise<string[]> {
+/** Files and folders that are there but could not be read, each with why. What was recorded from them is not gone. */
+type Unread = Map<string, unknown>;
+
+function isMissing(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+function isBehind(path: string, unread: Unread): boolean {
+  return [...unread.keys()].some((entry) => path === entry || path.startsWith(join(entry, sep)));
+}
+
+async function walk(root: string, accept: (path: string) => boolean, unread: Unread): Promise<string[]> {
   const found: string[] = [];
   let entries;
   try {
     entries = await readdir(root, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    if (!isMissing(error)) unread.set(root, error);
     return found;
   }
   for (const entry of entries) {
     const path = join(root, entry.name);
-    if (entry.isDirectory()) found.push(...(await walk(path, accept)));
+    if (entry.isDirectory()) found.push(...(await walk(path, accept, unread)));
     else if (accept(path)) found.push(path);
   }
   return found;
@@ -203,10 +215,10 @@ function toolRows(rows: ReadonlyArray<ToolRow>): ToolRow[] {
   return rows.slice(0, TOP_TOOLS).map(({ name, calls, failed, medianMs }) => ({ name, calls, failed, medianMs }));
 }
 
-async function transcripts(roots: string[], kind: FileKind): Promise<Target[]> {
+async function transcripts(roots: string[], kind: FileKind, unread: Unread): Promise<Target[]> {
   const found: Target[] = [];
   for (const root of roots) {
-    for (const path of await walk(root, (name) => name.endsWith(".jsonl"))) found.push({ path, kind });
+    for (const path of await walk(root, (name) => name.endsWith(".jsonl"), unread)) found.push({ path, kind });
   }
   return found;
 }
@@ -221,8 +233,15 @@ function oneOfEach(targets: Target[]): Target[] {
   return [...found.values()];
 }
 
-async function exists(path: string): Promise<boolean> {
-  return (await stat(path).catch(() => null)) !== null;
+/** When `unread` is given, it gets a path that cannot be looked at. */
+async function exists(path: string, unread?: Unread): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch (error) {
+    if (!isMissing(error)) unread?.set(path, error);
+    return false;
+  }
 }
 
 const SUMMARY_DAYS = 30;
@@ -254,6 +273,12 @@ export class SpendScanner {
   private unread = 0;
   private lock: Promise<void> = Promise.resolve();
   private agentIndex: { at: number; index: AgentIndex } | null = null;
+  /** The agent records that the last read of them could not use. */
+  private unreadRecords: Unread = new Map();
+  /** Agent records that did not parse at that read, which may have been written at the same moment. */
+  private unparsed: ReadonlySet<string> = new Set();
+  /** What the last scan could not read, with its error, so that the log names it only when that changes. */
+  private loggedUnread: ReadonlyMap<string, string> = new Map();
   private lastCheck: SpendReport["lastCheck"] = null;
   private scannedFiles = 0;
   private totalFiles = 0;
@@ -525,26 +550,26 @@ export class SpendScanner {
     return { store, index: await this.agents() };
   }
 
-  private async targets(index: AgentIndex): Promise<Target[]> {
+  private async targets(index: AgentIndex, unread: Unread): Promise<Target[]> {
     const roots: Record<FileKind, string[]> = {
       claude: [claudeProjectsRoot(this.env, this.home)],
       codex: codexSessionRoots(this.env, this.home),
       pi: [piSessionsRoot(this.env, this.home)],
       omp: [ompSessionsRoot(this.env, this.home)],
     };
-    const claude = await transcripts(roots.claude, "claude");
-    const codex = oneOfEach(await transcripts(roots.codex, "codex"));
+    const claude = await transcripts(roots.claude, "claude", unread);
+    const codex = oneOfEach(await transcripts(roots.codex, "codex", unread));
     // One variable can give Pi and Oh My Pi the same folder. Then only Paseo's agents tell whose a file is.
     const ofOmp = new Set([...index.byId.values()].flatMap((agent) => agent.transcripts).flatMap(({ kind, path }) => (kind === "omp" ? resolve(path) : [])));
     const shared = roots.pi[0] === roots.omp[0];
-    const pi = (await transcripts(roots.pi, "pi")).filter(({ path }) => !shared || !ofOmp.has(path));
-    const omp = shared ? [] : await transcripts(roots.omp, "omp");
+    const pi = (await transcripts(roots.pi, "pi", unread)).filter(({ path }) => !shared || !ofOmp.has(path));
+    const omp = shared ? [] : await transcripts(roots.omp, "omp", unread);
 
     const walked = new Set([...pi, ...omp].map((target) => target.path));
     for (const agent of index.byId.values()) {
       for (const { kind, path, sessionId } of agent.transcripts) {
         const file = resolve(path);
-        if (!isAbsolute(path) || !file.endsWith(".jsonl") || walked.has(file) || !(await exists(file))) continue;
+        if (!isAbsolute(path) || !file.endsWith(".jsonl") || walked.has(file) || !(await exists(file, unread))) continue;
         walked.add(file);
         (kind === "pi" ? pi : omp).push({ path: file, kind, sessionId });
       }
@@ -552,23 +577,34 @@ export class SpendScanner {
 
     const found: Record<FileKind, Target[]> = { claude, codex, pi, omp };
     for (const kind of FILE_KINDS) {
-      const installed = found[kind].length > 0 || (await Promise.all(roots[kind].map(exists))).includes(true);
+      const installed = found[kind].length > 0 || (await Promise.all(roots[kind].map((root) => exists(root)))).includes(true);
       this.readers.set(kind, installed ? "ok" : "missing");
     }
     // A fork copies its original's entries, and file names start with the creation time.
     return [...claude, ...codex.sort(fileNameOrder), ...pi.sort(fileNameOrder), ...omp.sort(fileNameOrder)];
   }
 
+  private logUnread(unread: Unread): void {
+    for (const [path, error] of unread) {
+      if (this.loggedUnread.get(path) !== String(error)) console.error(`[staff-level-paseo] cannot read ${path}`, error);
+    }
+    this.loggedUnread = new Map([...unread].map(([path, error]) => [path, String(error)]));
+  }
+
   private async scan(store: SpendStore): Promise<void> {
-    const targets = await this.targets(await this.agents());
+    const index = await this.agents();
+    const unread: Unread = new Map(this.unreadRecords);
+    const found = await this.targets(index, unread);
+    this.logUnread(unread);
+    const targets = await this.locked(async () => this.followMovedFiles(store, found, unread));
     this.totalFiles = targets.length;
     this.scannedFiles = 0;
-    await this.locked(async () => this.followMovedFiles(store, targets));
     const started = Date.now();
     let changedFiles = 0;
     let bytes = 0;
     let calls = 0;
-    let failed = 0;
+    let failed = unread.size;
+    let files = targets.length + unread.size;
     let busy = 0;
     for (const target of targets) {
       if (this.closed) return;
@@ -591,30 +627,47 @@ export class SpendScanner {
       if (openCode.status === "busy") busy = 1;
       else this.readers.set("opencode", openCode.status);
       calls += openCode.calls;
+      // A session that could not be stored is a source that was not read.
+      failed += openCode.failed;
+      files += openCode.failed;
     } catch (error) {
       if (this.closed) return;
       if (isDatabaseBusy(error)) throw error;
+      // Its database is one more source than the transcripts.
       failed += 1;
+      files += 1;
       console.error("[staff-level-paseo] cannot read OpenCode spend", error);
     }
     await this.locked(async () => store.forgetRepeatedSidecars());
     this.unread = failed + busy;
     const ms = Date.now() - started;
-    this.lastCheck = { at: new Date().toISOString(), files: targets.length, failed, changedFiles, bytes, calls, ms };
+    this.lastCheck = { at: new Date().toISOString(), files, failed, changedFiles, bytes, calls, ms };
     this.fullScanDone = true;
     console.log(`[staff-level-paseo] spend check: ${targets.length} files, ${changedFiles} changed, ${(bytes / 1e6).toFixed(1)} MB read, ${calls} model calls, ${(ms / 1000).toFixed(1)}s`);
   }
 
-  /** Harnesses delete old transcripts, whose rows stay, and move others, whose rows must not count twice. */
-  private followMovedFiles(store: SpendStore, targets: Target[]): void {
+  /**
+   * Harnesses delete old transcripts, whose rows stay, and move others, whose rows must not count twice.
+   * A file that could not be read is neither: its rows stay as they are, and a copy of it elsewhere waits
+   * until it can be read again. Gives the files to read.
+   */
+  private followMovedFiles(store: SpendStore, targets: Target[], unread: Unread): Target[] {
     const live = new Set(targets.map((target) => target.path));
     const newPaths = new Map(targets.map((target) => [identityOf(target), target.path]));
+    const hidden = new Set<string>();
     for (const { path, kind, sessionId } of store.transcriptFiles()) {
-      const newPath = live.has(path) ? undefined : newPaths.get(transcriptIdentity(kind, path, sessionId));
+      if (live.has(path)) continue;
+      const identity = transcriptIdentity(kind, path, sessionId);
+      if (isBehind(path, unread)) {
+        hidden.add(identity);
+        continue;
+      }
+      const newPath = newPaths.get(identity);
       if (!newPath) continue;
       if (store.file(newPath)) store.forget(path);
       else store.move(path, newPath);
     }
+    return targets.filter((target) => !hidden.has(identityOf(target)) || store.file(target.path));
   }
 
   // The store has one connection, so only one transaction can be open at a time.
@@ -629,9 +682,14 @@ export class SpendScanner {
   }
 
   private async readFile(store: SpendStore, { path, kind, sessionId }: Target): Promise<FileRead> {
-    const info = await stat(path).catch(() => null);
+    const info = await stat(path).catch((error: unknown) => {
+      if (isMissing(error)) return null;
+      throw error;
+    });
     if (!info) return NOTHING_READ;
     let state = store.file(path);
+    // Only Paseo's agents tell this in a folder that both use, so a check without their records takes it as Pi's.
+    if (state?.kind === "pi" && kind === "omp") store.turnOutToBeOmp(path);
     if (state && state.size === info.size && state.mtimeMs === info.mtimeMs) return NOTHING_READ;
     if (state && info.size < state.readBefore) {
       store.forget(path);
@@ -745,14 +803,20 @@ export class SpendScanner {
   private async agents(): Promise<AgentIndex> {
     if (this.agentIndex && Date.now() - this.agentIndex.at < AGENT_INDEX_TTL_MS) return this.agentIndex.index;
     const records: unknown[] = [];
-    const files = await walk(join(this.paseoHome, "agents"), (path) => path.endsWith(".json"));
+    const unread: Unread = new Map();
+    const unparsed = new Set<string>();
+    const files = await walk(join(this.paseoHome, "agents"), (path) => path.endsWith(".json"), unread);
     for (const path of files) {
       try {
         records.push(JSON.parse(await readFile(path, "utf8")));
-      } catch {
-        continue;
+      } catch (error) {
+        if (error instanceof SyntaxError) unparsed.add(path);
+        // Paseo can be writing the record now. One that is still broken at the next read is not being written.
+        if (error instanceof SyntaxError ? this.unparsed.has(path) : !isMissing(error)) unread.set(path, error);
       }
     }
+    this.unparsed = unparsed;
+    this.unreadRecords = unread;
     const index = indexAgents(records);
     this.agentIndex = { at: Date.now(), index };
     return index;
@@ -773,7 +837,8 @@ export class SpendScanner {
         }
       }
     }
-    for (const target of targets) await this.read(store, target);
+    // The scan reports a file that cannot be looked at; the pace is of what can be read.
+    for (const target of targets) if (await exists(target.path)) await this.read(store, target);
     if (known.length > 0 && !known.some((entry) => entry.kind === "opencode")) return;
     try {
       await this.locked(() => this.openCode.refresh(store, sessionId));

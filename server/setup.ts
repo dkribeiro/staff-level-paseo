@@ -94,7 +94,7 @@ export class Setup {
   }
 
   /**
-   * Installs each missing skill once, and tries again at the next start where that failed: a skill
+   * Installs each missing skill once, unless the user switched that off, and tries again at the next start where that failed: a skill
    * that the user deletes later stays deleted. Notifies the user, once for each start of the plugin,
    * until the setup is complete. Never rejects: while the setup choices or the skills
    * cannot be read, it tries again on its own, and the rest of the plugin goes on.
@@ -160,11 +160,11 @@ export class Setup {
     const [skillStates, superpowersState, schedules, firstLines, providers, helperSupport, skillProblem] = await Promise.all([
       orProblem("The skills could not be checked", skills.status(), null),
       orProblem("The superpowers skills could not be checked", superpowers.status(), null),
-      orProblem("The schedules could not be checked", this.schedulesWithoutModel(listing), null),
+      features.requireModel ? orProblem("The schedules could not be checked", this.schedulesWithoutModel(listing), null) : [],
       counting === "always" || features.lightGrep.enabled ? this.countFirstLines(features.lightGrep.folders, orProblem, timeUp.signal) : [],
       orProblem("The models could not be listed", listing, []),
       orProblem("The providers for the helper model could not be checked", this.deps.helperSupport(), []),
-      skills.problem && orProblem("The skills could not be checked", skills.problem(), null),
+      skills.problem ? orProblem("The skills could not be checked", skills.problem(), undefined) : null,
     ]);
     clearTimeout(timer);
     this.forgetCopied(skillStates ?? []);
@@ -173,7 +173,9 @@ export class Setup {
     if (this.startProblem && skillStates?.some(({ state }) => state === "missing")) problems.push(this.startProblem);
     if (superpowersState?.installed) features = await this.rememberSuperpowers(features);
     const facts = { features, skills: skillStates ?? [], superpowers: superpowersState, schedules: schedules ?? [] };
-    const checked = skillStates !== null && superpowersState !== null && schedules !== null;
+    // A damaged record can hide a skill that differs.
+    const skillsChecked = !features.copySkills || (skillStates !== null && skillProblem === null);
+    const checked = skillsChecked && superpowersState !== null && schedules !== null;
     if (features.setupCompletedAt === null && isCompleted(facts, checked)) features = await this.complete();
     this.listed = new Set(questionsFor(facts, []).map(({ id }) => id));
     return { ...facts, features, providers, helperSupport, firstLines, problems, completed: features.setupCompletedAt !== null };
@@ -219,6 +221,10 @@ export class Setup {
     await this.deps.features.update((features) => settled(features, ["superpowers"]));
     if (status.installed) await this.rememberSuperpowers(await this.deps.features.read());
     return status;
+  }
+
+  superpowersStatus(): Promise<SuperpowersStatus> {
+    return this.deps.superpowers.status();
   }
 
   private async copySkill(request: SkillRequest): Promise<SkillStatus> {
@@ -273,8 +279,8 @@ export class Setup {
 
   /** Rejects when there is nothing to go by: the choices or the skills cannot be read. */
   private async finishFirstCopy(): Promise<void> {
-    const { settledSkills } = await this.deps.features.read();
-    if (settledSkills === null) return;
+    const { settledSkills, copySkills } = await this.deps.features.read();
+    if (settledSkills === null || !copySkills) return;
     const statuses = await this.deps.skills.status();
     const open = statuses.filter((status) => !settledSkills.includes(placeOf(status)));
     await this.settle(open.filter(({ state }) => state !== "missing").map(placeOf));

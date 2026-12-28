@@ -42,6 +42,18 @@ function shorterGrep({ tool_input: input, tool_response: response, cwd }) {
   return { hookEventName: "PostToolUse", updatedToolOutput: { ...response, content, numLines: content.split("\n").length } };
 }
 
+/**
+ * The user can switch the model rule off on the setup screen. The file is read at each call, so that this
+ * also works in an agent that is open. One that is missing or cannot be read leaves the rule on.
+ */
+function modelRuleOff() {
+  try {
+    return JSON.parse(readFileSync(process.env.STAFF_FEATURES_FILE ?? "", "utf8")).requireModel === false;
+  } catch {
+    return false;
+  }
+}
+
 /** @param {any} event */
 function answer(event) {
   if (event.hook_event_name === "SessionStart") {
@@ -49,6 +61,7 @@ function answer(event) {
     return null;
   }
   if (event.hook_event_name === "PostToolUse") return shorterGrep(event);
+  if (modelRuleOff()) return null;
   const reason = agentRefusal(event.tool_input ?? {}, event.cwd, process.env);
   return reason && { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason };
 }

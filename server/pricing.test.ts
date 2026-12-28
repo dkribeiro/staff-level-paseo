@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { mock, type TestContext } from "node:test";
@@ -48,6 +48,40 @@ test("a failed download is not tried again until a pause has passed", async (t) 
   assert.equal(download.callCount(), 2);
 });
 
+const PRICE = { input: 1, output: 2, cacheRead: 1, cacheWrite5m: 1, cacheWrite1h: 1 };
+const TOKENS = { input: 1, output: 1, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 };
+
+/** How often a book that finds this in its file downloads, and what it then asks for a call. */
+async function withFile(t: TestContext, content: unknown) {
+  const download = stubDownload(t, async () => Response.json({ m: { input_cost_per_token: 5, output_cost_per_token: 5 } }));
+  const dir = await mkdtemp(join(tmpdir(), "prices-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, "prices.json"), JSON.stringify(content));
+  const book = new PriceBook(join(dir, "prices.json"));
+  await book.ready();
+  return [download.callCount(), book.cost("", "m", TOKENS, null)];
+}
+
+const notPriceFiles = {
+  "an empty object": {},
+  "a list": [],
+  "a number": 1,
+  "a file without a date": { prices: { m: PRICE } },
+  "a date that is none": { fetchedAt: "soon", prices: { m: PRICE } },
+  "a file without prices": { fetchedAt: new Date().toISOString() },
+  "a price that is not all numbers": { fetchedAt: new Date().toISOString(), prices: { m: { input: "1" } } },
+};
+
+for (const [what, content] of Object.entries(notPriceFiles)) {
+  test(`${what} counts as no price file, and prices are downloaded`, async (t) => {
+    assert.deepEqual(await withFile(t, content), [1, 10]);
+  });
+}
+
+test("a price file from today is used without a download", async (t) => {
+  assert.deepEqual(await withFile(t, { fetchedAt: new Date().toISOString(), prices: { m: PRICE } }), [0, 3]);
+});
+
 test("price lookup tries vendor, bare id, then undated id", () => {
   assert.deepEqual(priceKeys("opencode-go", "kimi-k3.1-pro"), ["opencode_go/kimi-k3.1-pro", "kimi-k3.1-pro"]);
   assert.deepEqual(priceKeys("", "claude-haiku-4-5-20251001"), ["claude-haiku-4-5-20251001", "claude-haiku-4-5"]);
@@ -60,4 +94,25 @@ test("cost falls back to a recorded cost above zero, else unpriced", () => {
   assert.equal(costOf(prices, "x", "unknown", tokens, 0.5), 0.5);
   assert.equal(costOf(prices, "x", "unknown", tokens, 0), null);
   assert.equal(costOf(prices, "x", "unknown", tokens, null), null);
+});
+
+test("a download without any price does not replace the prices there are", async (t) => {
+  const log = mock.method(console, "error", () => {});
+  t.after(() => log.mock.restore());
+  const download = stubDownload(t, async () => Response.json({}));
+  const dir = await mkdtemp(join(tmpdir(), "prices-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const saved = JSON.stringify({ fetchedAt: "2026-01-01T00:00:00.000Z", prices: { m: PRICE } });
+  await writeFile(join(dir, "prices.json"), saved);
+  const book = new PriceBook(join(dir, "prices.json"));
+  await book.ready();
+  // The old prices are old enough for a download, which goes on behind the caller.
+  while (log.mock.callCount() === 0 && book.cost("", "m", TOKENS, null) !== null) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual([download.callCount(), book.cost("", "m", TOKENS, null)], [1, 3]);
+  assert.equal(await readFile(join(dir, "prices.json"), "utf8"), saved);
+});
+
+test("a price file dated in the future counts as old", async (t) => {
+  const tomorrow = new Date(Date.now() + 86_400_000).toISOString();
+  assert.equal((await withFile(t, { fetchedAt: tomorrow, prices: { m: PRICE } }))[0], 1);
 });

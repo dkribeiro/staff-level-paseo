@@ -1,5 +1,6 @@
 import type { PaseoApi } from "@getpaseo/client";
 import type { TimelineItem } from "./limit-stop.ts";
+import { withTimeLimit } from "./time-limit.ts";
 
 export type TurnQuery = NonNullable<Parameters<ReturnType<PaseoApi["agents"]["ref"]>["timeline"]["refetch"]>[0]>;
 
@@ -11,6 +12,8 @@ export interface TurnPage {
 
 /** How many turns can start before the read of the one that ended. */
 const MAX_NEWER_TURNS = 10;
+/** For all the pages of one read: Paseo's SDK waits 60 seconds for each, and a hook has 30. */
+const READ_WAIT_MS = 10_000;
 
 function logFailedRead(error: unknown): void {
   console.error(`[staff-level-paseo] cannot read the turn's timeline: ${error instanceof Error ? error.message : String(error)}`);
@@ -19,7 +22,7 @@ function logFailedRead(error: unknown): void {
 /**
  * The timeline page with the turn, or the last one tried. Paseo gives the latest turn first, and a
  * newer one can have started by now. Nothing before `startedAt` is searched.
- * It rejects only when the latest page cannot be read.
+ * It rejects only when the latest page cannot be read, or not in time.
  */
 export async function findTurn<Page extends TurnPage>(
   refetch: (query: TurnQuery) => Promise<Page>,
@@ -27,13 +30,15 @@ export async function findTurn<Page extends TurnPage>(
   startedAt = 0,
 ): Promise<{ page: Page; latest: Page }> {
   const oneTurn = { limit: 1, wholeTurns: true };
-  const latest = await refetch({ direction: "tail", ...oneTurn });
+  const endBy = Date.now() + READ_WAIT_MS;
+  const read = (query: TurnQuery) => withTimeLimit(refetch(query), endBy - Date.now());
+  const latest = await read({ direction: "tail", ...oneTurn });
   let page = latest;
   try {
     for (let newer = 0; turnId !== null && newer < MAX_NEWER_TURNS; newer += 1) {
       const isOlder = page.entries.some(({ timestamp }) => Date.parse(timestamp) < startedAt);
       if (page.entries.some((entry) => entry.turnId === turnId) || isOlder || !page.hasOlder || !page.startCursor) break;
-      page = await refetch({ direction: "before", cursor: page.startCursor, ...oneTurn });
+      page = await read({ direction: "before", cursor: page.startCursor, ...oneTurn });
     }
   } catch (error) {
     // The latest page still says which session and model the agent has.

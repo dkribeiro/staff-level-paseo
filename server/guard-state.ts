@@ -22,6 +22,8 @@ export interface WaitingAgent {
   reason: "early" | "limit";
   phase: z.output<typeof phaseSchema>;
   reportId?: string;
+  /** For an early pause: the window that caused it. An older version did not save it. */
+  windowId?: string;
   turnId?: string | null;
   pausedAt: string;
   resumeAfter?: string;
@@ -44,6 +46,7 @@ const waitingSchema: z.ZodType<WaitingAgent> = z.object({
   reason: z.enum(["early", "limit"]),
   phase: phaseSchema,
   reportId: z.string().optional(),
+  windowId: z.string().optional(),
   turnId: z.string().nullable().optional(),
   pausedAt: z.string(),
   resumeAfter: z.string().optional(),

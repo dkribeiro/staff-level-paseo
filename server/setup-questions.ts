@@ -1,6 +1,15 @@
 // The questions of the setup: which apply to this user, which still have no answer, and what counts as one.
 // The form, the setup agent and the start notice all go by this list.
-import type { Features, FirstLinesStatus, HelperSupport, ScheduleWithoutModel, SkillStatus, SuperpowersStatus } from "../shared/features.ts";
+import { homedir } from "node:os";
+import {
+  homePath,
+  type Features,
+  type FirstLinesStatus,
+  type HelperSupport,
+  type ScheduleWithoutModel,
+  type SkillStatus,
+  type SuperpowersStatus,
+} from "../shared/features.ts";
 import type { SavedSchedule } from "./daemon.ts";
 import { isChosen } from "./model-gate.ts";
 
@@ -63,6 +72,7 @@ export interface SetupQuestion {
   answers: string[];
 }
 
+export const SUPERPOWERS_QUESTION = "superpowers";
 export const skillQuestion = ({ name, folder }: Pick<SkillStatus, "name" | "folder">) => `skill:${folder}/${name}`;
 export const scheduleQuestion = ({ id }: Pick<ScheduleWithoutModel, "id">) => `schedule:${id}`;
 
@@ -72,9 +82,13 @@ const SKILL_NOW: Partial<Record<SkillStatus["state"], string>> = {
   foreign: "a skill that this plugin did not write",
 };
 
-/** Each question that applies, in the order to ask. One with nothing to decide is left out. */
-export function questionsFor({ features, skills, superpowers, schedules }: SetupFacts, providers: readonly ListedProvider[]): SetupQuestion[] {
-  const { helper, review, lightGrep, settledQuestions } = features;
+/** Each question that applies, in the order to ask. One with nothing to decide is left out. Titles write the home folder as ~. */
+export function questionsFor(
+  { features, skills, superpowers, schedules }: SetupFacts,
+  providers: readonly ListedProvider[],
+  home = homedir(),
+): SetupQuestion[] {
+  const { helper, review, lightGrep, settledQuestions, copySkills, requireModel } = features;
   const question = (id: string, kind: QuestionKind, title: string, now: string, answers: string[], answered = false): SetupQuestion => (
     { id, kind, title, open: !answered && !settledQuestions.includes(id), now, answers }
   );
@@ -89,15 +103,16 @@ export function questionsFor({ features, skills, superpowers, schedules }: Setup
   if (superpowers && !superpowers.installed && superpowers.targets.length > 0) {
     const missing = superpowers.targets.map(({ provider }) => provider).join(", ");
     const installs = superpowers.targets.filter(({ automatic }) => automatic).map(({ provider }) => `install:${provider}`);
-    questions.push(question("superpowers", "superpowers", "Superpowers skills", `missing for ${missing}`, [...installs, "no"], features.superpowers !== "ask"));
+    questions.push(question(SUPERPOWERS_QUESTION, "superpowers", "Superpowers skills", `missing for ${missing}`, [...installs, "no"], features.superpowers !== "ask"));
   }
-  for (const skill of skills) {
+  for (const skill of copySkills ? skills : []) {
     const now = SKILL_NOW[skill.state];
     if (!now || skill.kept) continue;
     const answers = skill.state === "outdated" ? ["replace"] : ["replace", "keep"];
-    questions.push(question(skillQuestion(skill), "skill", `Skill ${skill.name} in ${skill.folder}`, now, answers));
+    questions.push(question(skillQuestion(skill), "skill", `Skill ${skill.name} in ${homePath(skill.folder, home)}`, now, answers));
   }
-  for (const schedule of schedules) {
+  // With the model rule off, such a schedule runs as it does without this plugin.
+  for (const schedule of requireModel ? schedules : []) {
     questions.push(question(scheduleQuestion(schedule), "schedule", `Schedule "${schedule.name}"`, "no model", schedule.models.map(({ id }) => id)));
   }
   return questions;

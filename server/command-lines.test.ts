@@ -65,10 +65,12 @@ test("no tool of the plugin answers with a recorded command line", async (t) => 
     usage, ownUsage: async () => [reading(claude)], running: async () => [agent], agent: async () => agent,
   }, spend);
   const desk = reviewDesk();
-  desk.open({
+  const session = desk.open({
     files: [{ path: join(docs, "guide.md"), root: docs, modifiedAt: Date.now() }],
     usage: await spend.usage(), inventory: [], store: new ReviewStore(dataDir), home, now: Date.now,
   });
+  // Its tools answer only the agent of the run.
+  session.setAgent(AGENT);
   const queued = async () => "Queued.";
   // The same list as in index.server.ts.
   const tools = [
@@ -103,5 +105,6 @@ test("no tool of the plugin answers with a recorded command line", async (t) => 
   const answers = new Map<string, string>();
   for (const { name, run } of tools) answers.set(name, JSON.stringify(await run(inputs[name], AGENT)));
   for (const [name, answer] of answers) assert.doesNotMatch(answer, ARGUMENT, name);
+  assert.match(answers.get("list_review_material")!, /guide\.md/, "the review tools did answer");
   assert.match(answers.get("read_usage")!, /usage:command:deploy-tool/, "names and counts are there");
 });

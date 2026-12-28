@@ -29,12 +29,14 @@ async function fixture(t: TestContext, sessionId: string | null = "cursor-sessio
   const entries: Array<{ item: Item; turnId?: string; timestamp: string }> = [];
   const listeners = new Set<Listener>();
   let reads = 0;
+  let stalled = false;
   const paseo: SidecarPaseo = {
     agents: {
       ref: () => ({
         timeline: {
           async refetch({ direction, cursor } = {}) {
             reads += 1;
+            if (stalled) return new Promise<Page>(() => {});
             // As in Paseo with `limit: 1, wholeTurns: true`: one turn, the latest or the one before the cursor.
             const turns = [...new Set(entries.map((entry) => entry.turnId))];
             const last = direction === "before" ? (cursor?.seq ?? 0) - 1 : turns.length - 1;
@@ -53,6 +55,7 @@ async function fixture(t: TestContext, sessionId: string | null = "cursor-sessio
   return {
     home, spend, sidecar, entries, listeners,
     reads: () => reads,
+    stall: () => { stalled = true; },
     at: (ms: number) => { now = START + ms; },
     entry: (item: Item, ms: number, turnId = "t") => entries.push({ item, turnId, timestamp: new Date(START + ms).toISOString() }),
     live: (item: Item, ms: number) => {
@@ -203,4 +206,17 @@ test("a timeline that cannot be read still leaves the turn, and stop ends every 
   assert.equal(listeners.size, 1);
   sidecar.stop();
   assert.equal(listeners.size, 0);
+});
+
+test("a turn is still recorded when its timeline does not answer", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { spend, sidecar, stall, at } = await fixture(t);
+  await sidecar.onTurnStarted(CURSOR, "t");
+  stall();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  at(2_000);
+  const ended = sidecar.onTurnEnded(CURSOR, "t", DONE);
+  t.mock.timers.tick(10_000);
+  await ended;
+  assert.deepEqual((await spend.report(0)).activity, { toolCalls: 0, failedCalls: 0, turns: 1, turnMs: 2_000, medianTurnMs: 2_000 });
 });

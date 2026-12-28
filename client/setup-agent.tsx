@@ -4,6 +4,7 @@ import { Text, View } from "react-native";
 import type { Helper, HelperSupport, SetupAgentStatus } from "../shared/features";
 import { useEndSetupAgent, useSkip, useStartSetupAgent } from "./setup-data";
 import { modelRows, useModelDraft } from "./setup-model";
+import { RequestsStep } from "./setup-requests";
 import { Button, Buttons, Failure, type Theme } from "./setup-ui";
 import { chatText } from "./setup-view";
 
@@ -73,22 +74,27 @@ interface SetupChatProps extends Pick<PluginSurfaceProps, "theme" | "layout" | "
   agent: SetupAgentStatus | null;
   /** Whether no setup question is open. */
   done: boolean;
+  home: string;
   showForm(): void;
 }
 
 /** The chat with the setup agent, on the whole screen. After its end, the conversation stays to read. */
-export function SetupChat({ theme, layout, navigation, agentId, agent, done, showForm }: SetupChatProps) {
+export function SetupChat({ theme, layout, navigation, agentId, agent, done, home, showForm }: SetupChatProps) {
   const end = useEndSetupAgent();
   const skip = useSkip();
   // Another agent can be at work by now, started on another device.
   const active = agent?.agentId === agentId && agent.state === "active";
   const busy = end.isPending || skip.isPending;
+  const requests = active ? agent.requests : [];
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
       <View style={{ padding: layout.compact ? 12 : 16, gap: 8, borderBottomWidth: 1, borderBottomColor: theme.colors.border }}>
-        <Text style={{ color: theme.colors.foreground }}>{chatText(agentId, agent, done)}</Text>
+        {/* On a phone, a request needs this place: the chat must stay in view under it. */}
+        {layout.compact && requests.length > 0 ? null : (
+          <Text style={{ color: theme.colors.foreground }}>{chatText(agentId, agent, done)}</Text>
+        )}
         <Buttons>
-          <Button theme={theme} label="Show the form" onPress={showForm} />
+          <Button theme={theme} label={layout.compact ? "Form" : "Show the form"} accessibilityLabel="Show the form" onPress={showForm} />
           {active && !done ? (
             <Button
               theme={theme}
@@ -109,6 +115,7 @@ export function SetupChat({ theme, layout, navigation, agentId, agent, done, sho
           ) : null}
         </Buttons>
         <Failure theme={theme} error={end.error ?? skip.error} />
+        <RequestsStep theme={theme} requests={requests} home={home} maxTextHeight={layout.compact ? 120 : 200} />
       </View>
       {typeof AgentChat === "function" ? (
         <View style={{ flex: 1, minHeight: 0 }}>

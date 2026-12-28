@@ -21,7 +21,9 @@ import { helperSupport } from "./server/review-limited-agent";
 import { EVIDENCE_RULE } from "./server/rules";
 import { Setup } from "./server/setup";
 import { SetupAgent } from "./server/setup-agent";
+import { setupForm } from "./server/setup-form";
 import { listedProviders } from "./server/setup-questions";
+import { SetupRequests } from "./server/setup-requests";
 import { setupTools } from "./server/setup-tools";
 import { Sidecar } from "./server/sidecar";
 import { SkillInstaller, skillTargets } from "./server/skills";
@@ -35,6 +37,7 @@ import { turnItems } from "./server/turn-items";
 import { readAutomationRpc, saveAutomationRpc } from "./shared/automation";
 import {
   answerProposalRpc,
+  answerSetupRequestRpc,
   endSetupAgentRpc,
   installSkillRpc,
   installSuperpowersRpc,
@@ -125,13 +128,15 @@ export default function contribute(server: PluginServerContext) {
     completed: async () => (await features.read()).setupCompletedAt !== null,
     providers,
   });
+  const setupRequests = new SetupRequests({ setup, agent: setupAgent });
+  const form = setupForm({ setup, skills, requests: setupRequests });
   const tools = [
     ...createTools({ automation, spend, signals: new PaceSignals(automation, spend) }),
     lightGrepTool(),
     readMarkdownTool(firstLines),
     setFirstLineTool(firstLines),
     ...review.tools(),
-    ...setupTools({ setup, skills, firstLines, benefits: SUPERPOWERS_BENEFITS, agent: setupAgent }),
+    ...setupTools({ setup, skills, requests: setupRequests, firstLines, benefits: SUPERPOWERS_BENEFITS, agent: setupAgent }),
   ];
   const usageMcp: UsageMcpServer = new UsageMcpServer(tools, () => automation.pacingEnabled(), {
     lightGrep: LIGHT_GREP_INSTRUCTIONS,
@@ -149,6 +154,7 @@ export default function contribute(server: PluginServerContext) {
       await withTimeLimit(archiveLeftBehind(paseo, startedAt, setupAgent.atWork()), LEFT_BEHIND_WAIT_MS).catch(() => undefined);
       await setup.start();
       await automation.start();
+      void setupRequests.resume();
       // These log their own failures and try again.
       void usageMcp.start();
       void spend.start();
@@ -211,8 +217,8 @@ export default function contribute(server: PluginServerContext) {
   server.handle(readAutomationRpc, whenActive(() => automation.snapshot()));
   server.handle(saveAutomationRpc, whenActive(({ config }) => automation.saveConfig(config)));
   server.handle(readSetupRpc, whenActive(() => setup.read()));
-  server.handle(saveSetupRpc, whenActive((change) => setup.save(change)));
-  server.handle(skipQuestionRpc, whenActive(({ question }) => setup.skip(question)));
+  server.handle(saveSetupRpc, whenActive(form.save));
+  server.handle(skipQuestionRpc, whenActive(form.skip));
   server.handle(skipRestRpc, whenActive(async () => {
     const saved = await setup.skipRest();
     await setupAgent.end("finished");
@@ -225,9 +231,13 @@ export default function contribute(server: PluginServerContext) {
   server.handle(readSetupAgentRpc, whenActive(() => setupAgent.read()));
   server.handle(startSetupAgentRpc, whenActive((choice) => setupAgent.start(choice)));
   server.handle(endSetupAgentRpc, whenActive(() => setupAgent.end("closed")));
-  server.handle(installSkillRpc, whenActive((request) => setup.installSkill(request)));
-  server.handle(keepSkillRpc, whenActive((request) => skills.keep(request)));
-  server.handle(installSuperpowersRpc, whenActive(({ provider }) => setup.installSuperpowers(provider)));
+  server.handle(answerSetupRequestRpc, whenActive(async ({ id, yes }) => {
+    await setupRequests.answer(id, yes);
+    return setupAgent.read();
+  }));
+  server.handle(installSkillRpc, whenActive(form.installSkill));
+  server.handle(keepSkillRpc, whenActive(form.keepSkill));
+  server.handle(installSuperpowersRpc, whenActive(form.installSuperpowers));
   server.handle(writeFirstLinesRpc, whenActive(({ folder }) => firstLines.write(folder)));
   server.handle(readReviewRpc, whenActive(() => review.read()));
   server.handle(runReviewRpc, whenActive(() => review.run()));
@@ -240,7 +250,7 @@ export default function contribute(server: PluginServerContext) {
     setup.stop();
     sidecar.stop();
     // First: they need the connection to Paseo for their agents, and the guard closes it when it stops.
-    await Promise.all([review.stop(), firstLines.stop(), setupAgent.stop()]);
+    await Promise.all([review.stop(), firstLines.stop(), setupRequests.stop().then(() => setupAgent.stop())]);
     // The guard's last tick can still record events, so the spend store closes after it.
     const guardStopped = automation.stop().finally(() => spend.close());
     await Promise.all([usageMcp.stop(), guardStopped]);

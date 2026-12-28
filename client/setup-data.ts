@@ -3,6 +3,7 @@ import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import {
+  answerSetupRequestRpc,
   endSetupAgentRpc,
   readSetupAgentRpc,
   readSetupRpc,
@@ -100,6 +101,19 @@ export function useEndSetupAgent() {
   return useMutation({
     mutationFn: () => endAgent({}),
     onSuccess: (agent) => queryClient.setQueryData(agentKey, agent),
+  });
+}
+
+/** The press of a button that the setup agent asked for. */
+export function useAnswerSetupRequest() {
+  const answerRequest = useRpc(answerSetupRequestRpc);
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (answer: { id: string; yes: boolean }) => answerRequest(answer),
+    onSettled: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: agentKey }),
+      queryClient.invalidateQueries({ queryKey: setupKey }),
+    ]),
   });
 }
 

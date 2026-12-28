@@ -3,14 +3,15 @@
 // run inside the agent are in ./light-grep.
 import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
-import { delimiter, isAbsolute, join, relative, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { firstLine } from "./light-grep/markdown.mjs";
 import { dataDir as defaultDataDir } from "./data-dir.ts";
+import { FEATURES_FILE } from "./features.ts";
 import type { FirstLines } from "./first-lines.ts";
-import { markdownFiles } from "./light-grep-files.ts";
+import { type MarkdownFiles, markdownFiles } from "./light-grep-files.ts";
 import { LIGHT_GREP_GROUP, type UsageTool } from "./tools.ts";
 
 export const LIGHT_GREP_INSTRUCTIONS = "Light grep: the first line of a Markdown file says when to read it, as `<!-- When to read: ... -->` or as the `description` in its front matter. "
@@ -121,7 +122,8 @@ export async function lightGrepLaunch(
   ].filter(Boolean);
   return {
     env: {
-      ...(enabled ? shared : {}),
+      // The hook that refuses a subagent without a model reads there whether the user switched that off.
+      ...(enabled ? { ...shared, STAFF_FEATURES_FILE: join(dataDir, FEATURES_FILE) } : {}),
       ...(subagentRule ? { STAFF_SUBAGENT_CONTEXT: subagentContext(subagentRule) } : {}),
       CLAUDE_CODE_PLUGIN_DIRS: plugins.join(delimiter),
     },
@@ -130,31 +132,65 @@ export async function lightGrepLaunch(
 
 const MAX_FILES = 400;
 const MAX_CHARACTERS = 40_000;
+const MAX_UNREAD = 20;
+
+/** Each folder once, without the ones inside another. One sort and one pass: there can be thousands. */
+function outermost(folders: string[]): string[] {
+  // With the separator at its end, what is inside a folder sorts right after it, so "a b" cannot come between.
+  const sorted = folders
+    .map((folder) => ({ folder, key: folder.endsWith(sep) ? folder : folder + sep }))
+    .sort((a, b) => (a.key < b.key ? -1 : 1));
+  const found: string[] = [];
+  let outer: string | null = null;
+  for (const { folder, key } of sorted) {
+    if (outer !== null && key.startsWith(outer)) continue;
+    outer = key;
+    found.push(folder);
+  }
+  return found.sort();
+}
+
+/** Says which folders are missing from a list. */
+export function unreadNote(folders: string[]): string {
+  const outer = outermost(folders);
+  if (outer.length === 0) return "";
+  const more = outer.length > MAX_UNREAD ? `\nand ${outer.length - MAX_UNREAD} more` : "";
+  return `\n\nNot listed, because these folders could not be read:\n${outer.slice(0, MAX_UNREAD).join("\n")}${more}`;
+}
+
+/** Whether a listed file is there and is a file: a read of a pipe never ends. Its folder is noted when that cannot be told. */
+async function listed(path: string, unread: string[]): Promise<boolean> {
+  return stat(path).then((found) => found.isFile(), (error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") unread.push(dirname(path));
+    return false;
+  });
+}
 
 async function listFirstLines(folder: string): Promise<string> {
   if (!isAbsolute(folder)) return `Give the folder's absolute path. "${folder}" is relative, and this tool does not know your folder.`;
-  let files: string[];
+  let found: MarkdownFiles;
   try {
     if (!(await stat(folder)).isDirectory()) return `${folder} is not a folder. Read the file itself.`;
-    files = await markdownFiles(folder);
+    found = await markdownFiles(folder);
   } catch (error) {
     return `Cannot list ${folder}: ${error instanceof Error ? error.message : String(error)}`;
   }
-  if (files.length === 0) return `No Markdown files in ${folder}. Files that Git ignores are not listed.`;
+  const { files, unread } = found;
+  if (files.length === 0) return `No Markdown files in ${folder}. Files that Git ignores are not listed.${unreadNote(unread)}`;
   const lines: string[] = [];
   let characters = 0;
   for (const file of files) {
     const path = join(folder, ...file.split("/"));
     // A file that was deleted, but not in Git yet, has no first line.
-    if (!(await exists(path))) continue;
+    if (!(await listed(path, unread))) continue;
     const line = `${path}: ${firstLine(path)}`;
     if (lines.length === MAX_FILES || characters + line.length > MAX_CHARACTERS) {
-      return `${lines.join("\n")}\n\nCut: this is ${lines.length} of ${files.length} Markdown files. Narrow the folder: call light_grep again with one of the folders inside ${folder}.`;
+      return `${lines.join("\n")}\n\nCut: this is ${lines.length} of ${files.length} Markdown files. Narrow the folder: call light_grep again with one of the folders inside ${folder}.${unreadNote(unread)}`;
     }
     lines.push(line);
     characters += line.length + 1;
   }
-  return lines.join("\n");
+  return `${lines.join("\n")}${unreadNote(unread)}`;
 }
 
 const lightGrepInput = z.object({

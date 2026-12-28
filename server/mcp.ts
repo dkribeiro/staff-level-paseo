@@ -1,5 +1,5 @@
 // Transport only: the agent tools over HTTP, for agents whose session gets no native tools.
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -27,19 +27,20 @@ type JsonRpcRequest = {
   params?: unknown;
 };
 
-function loadToken(tokenPath: string): string {
+/** The random text in this file, made on first use. */
+function loadSecret(path: string): string {
   try {
-    const existing = readFileSync(tokenPath, "utf8").trim();
+    const existing = readFileSync(path, "utf8").trim();
     if (existing) return existing;
   } catch (error) {
     const code = error instanceof Error && "code" in error ? String(error.code) : null;
     if (code !== "ENOENT") throw error;
   }
-  const token = randomBytes(32).toString("hex");
-  mkdirSync(dirname(tokenPath), { recursive: true });
-  writeFileSync(tokenPath, `${token}\n`, { mode: 0o600 });
-  chmodSync(tokenPath, 0o600);
-  return token;
+  const secret = randomBytes(32).toString("hex");
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${secret}\n`, { mode: 0o600 });
+  chmodSync(path, 0o600);
+  return secret;
 }
 
 function sendJson(response: ServerResponse, status: number, value: object): void {
@@ -89,9 +90,14 @@ interface ServerOptions {
   port?: number;
   token?: string;
   tokenPath?: string;
+  /** What signs the addresses of the plugin's own agents. */
+  jobSecret?: string;
   /** The text for agents in the light grep group. */
   lightGrep?: string;
 }
+
+/** The groups that an address may name without a key. Every other group is a job of the plugin's own agents. */
+const OPEN_GROUPS: ReadonlySet<string> = new Set([LIGHT_GREP_GROUP]);
 
 /**
  * The address an older agent saved has none of the marks. It gets the general tools and their text,
@@ -125,6 +131,7 @@ export class UsageMcpServer {
   private readonly port: number;
   private readonly tokenPath: string;
   private token: string | null;
+  private jobSecret: string | null;
   private server: Server | null = null;
   private starting: Promise<void> | null = null;
   private retryTimer: ReturnType<typeof setInterval> | null = null;
@@ -144,18 +151,42 @@ export class UsageMcpServer {
     this.port = options.port ?? Number(port ?? "16769");
     this.tokenPath = options.tokenPath ?? join(dataDir(), "mcp-token");
     this.token = options.token ?? null;
+    this.jobSecret = options.jobSecret ?? null;
   }
 
   /** Read on first use, so that loading the plugin's modules touches no file. */
   private bearer(): string {
-    this.token ??= loadToken(this.tokenPath);
+    this.token ??= loadSecret(this.tokenPath);
     return `Bearer ${this.token}`;
   }
 
+  /**
+   * Shows that the plugin itself put this agent in the group. All agents share the token, so a group or an
+   * agent id in an address says nothing by itself. The same after a reload: a turn that goes on keeps its tools.
+   */
+  private jobKey(agentId: string, group: string): string {
+    this.jobSecret ??= loadSecret(join(dirname(this.tokenPath), "mcp-job-secret"));
+    return createHmac("sha256", this.jobSecret).update(JSON.stringify([agentId, group])).digest("hex");
+  }
+
+  private hasKey(keys: readonly string[], agentId: string, group: string): boolean {
+    const expected = Buffer.from(this.jobKey(agentId, group));
+    return keys.some((key) => key.length === expected.length && timingSafeEqual(Buffer.from(key), expected));
+  }
+
+  /** The groups that an address may use, of those it names. */
+  private admitted(groups: readonly string[], { searchParams }: URL): string[] {
+    const agentId = asAgentId(searchParams.get("agent") ?? "");
+    const keys = searchParams.getAll("key").filter((key) => /^[0-9a-f]+$/.test(key));
+    return groups.filter((group) => OPEN_GROUPS.has(group) || (agentId !== null && keys.length > 0 && this.hasKey(keys, agentId, group)));
+  }
+
   config(agentId: string, session: ServedSession): { type: "http"; url: string; headers: Record<string, string> } {
+    const query = queryOf(agentId, session);
+    for (const group of session.groups) if (!OPEN_GROUPS.has(group)) query.append("key", this.jobKey(agentId, group));
     return {
       type: "http",
-      url: `http://127.0.0.1:${this.port}/mcp?${queryOf(agentId, session)}`,
+      url: `http://127.0.0.1:${this.port}/mcp?${query}`,
       headers: { Authorization: this.bearer() },
     };
   }
@@ -253,7 +284,8 @@ export class UsageMcpServer {
       sendJson(response, 400, rpcError(null, -32700, error instanceof Error ? error.message : String(error)));
       return;
     }
-    const { lite, groups, general, parts, saved } = sessionOf(url);
+    const { lite, groups: named, general, parts, saved } = sessionOf(url);
+    const groups = this.admitted(named, url);
     const pacing = general && !lite && this.pacingEnabled();
     const listed = parts.tools ? toolsFor(this.tools, { lite, pacing, groups, general }) : [];
     const agentId = asAgentId(url.searchParams.get("agent") ?? "");

@@ -1,6 +1,6 @@
 // Finds the Markdown files under a folder, without the ones that Git ignores.
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -12,16 +12,50 @@ const SKIPPED = new Set(["node_modules", ".git"]);
 const SUBMODULE_MODE = "160000 ";
 const GIT_TIMEOUT_MS = 20_000;
 const MAX_GIT_OUTPUT = 256 * 1024 * 1024;
+/** Git leaves a folder that it cannot open out and only warns, with the path from the repository's top. */
+const UNOPENED = /^warning: could not open directory '(.+)\/': /gm;
 
-/** Runs a read-only git command that prints names. A repository's own settings must not start a program. */
-export async function gitNames(folder: string, args: string[]): Promise<string[]> {
-  const { stdout } = await run("git", ["-c", "core.fsmonitor=false", ...args], {
+/** Runs a read-only git command. A repository's own settings must not start a program. */
+function git(folder: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
+  return run("git", ["-c", "core.fsmonitor=false", ...args], {
     cwd: folder,
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: MAX_GIT_OUTPUT,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+    // The warnings are read, so they must not be translated.
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" },
   });
-  return stdout.split("\0").filter(Boolean);
+}
+
+function names(output: string): string[] {
+  return output.split("\0").filter(Boolean);
+}
+
+/** Runs a read-only git command that prints names. */
+export async function gitNames(folder: string, args: string[]): Promise<string[]> {
+  return names((await git(folder, args)).stdout);
+}
+
+/** The folders under `folder` that git's warnings are about. */
+async function unopened(folder: string, warnings: string): Promise<string[]> {
+  const found = [...warnings.matchAll(UNOPENED)].map(([, path = ""]) => path);
+  if (found.length === 0) return [];
+  const top = (await git(folder, ["rev-parse", "--show-prefix"])).stdout.replace(/\n$/, "");
+  return found.filter((path) => path.startsWith(top)).map((path) => path.slice(top.length));
+}
+
+function hasCode(error: unknown, code: string): boolean {
+  return error instanceof Error && "code" in error && error.code === code;
+}
+
+/** Whether a submodule or repository inside has files of its own here. One that cannot be looked at is noted. */
+function checkedOut(folder: string, unread: string[]): boolean {
+  try {
+    statSync(join(folder, ".git"));
+    return true;
+  } catch (error) {
+    if (!hasCode(error, "ENOENT")) unread.push(folder);
+    return false;
+  }
 }
 
 export async function insideRepository(folder: string): Promise<boolean> {
@@ -37,11 +71,15 @@ function skipped(path: string): boolean {
   return path.split("/").some((part) => SKIPPED.has(part));
 }
 
-async function inRepository(folder: string): Promise<string[]> {
-  const [tracked, others] = await Promise.all([
+async function inRepository(folder: string, unread: string[]): Promise<string[]> {
+  const [tracked, untracked] = await Promise.all([
     gitNames(folder, ["ls-files", "-z", "--stage"]),
-    gitNames(folder, ["ls-files", "-z", "--others", "--exclude-standard"]),
+    git(folder, ["ls-files", "-z", "--others", "--exclude-standard"]),
   ]);
+  const others = names(untracked.stdout);
+  for (const path of await unopened(folder, untracked.stderr)) {
+    if (!skipped(path)) unread.push(join(folder, path));
+  }
   const files = new Set<string>();
   // Other repositories inside this one. Git prints an untracked one as a folder.
   const inner = new Set(others.filter((name) => name.endsWith("/")).map((name) => name.slice(0, -1)));
@@ -54,21 +92,35 @@ async function inRepository(folder: string): Promise<string[]> {
   const found = [...files].filter((name) => isMarkdown(name) && !skipped(name));
   for (const name of inner) {
     // Git answers for the outer repository in a submodule that is not checked out.
-    if (skipped(name) || !existsSync(join(folder, name, ".git"))) continue;
-    for (const path of await inRepository(join(folder, name))) found.push(`${name}/${path}`);
+    if (skipped(name) || !checkedOut(join(folder, name), unread)) continue;
+    // One that Git cannot read must not cost the rest of the list.
+    const inside = await inRepository(join(folder, name), unread).catch(() => {
+      unread.push(join(folder, name));
+      return [];
+    });
+    for (const path of inside) found.push(`${name}/${path}`);
   }
   return found;
 }
 
-async function walk(folder: string): Promise<string[]> {
+/** Whether a folder could not be listed only because it is gone. */
+function isDeleted(error: unknown): boolean {
+  return hasCode(error, "ENOENT") && (error as NodeJS.ErrnoException).syscall === "scandir";
+}
+
+async function walk(folder: string, unread: string[]): Promise<string[]> {
   const entries = await readdir(folder, { withFileTypes: true });
   // A folder of repositories: each has its own list of ignored files.
-  if (entries.some((entry) => entry.name === ".git")) return inRepository(folder);
+  if (entries.some((entry) => entry.name === ".git")) return inRepository(folder, unread);
   const found: string[] = [];
   for (const entry of entries) {
     if (SKIPPED.has(entry.name)) continue;
     if (entry.isDirectory()) {
-      const inside = await walk(join(folder, entry.name)).catch(() => []);
+      const path = join(folder, entry.name);
+      const inside = await walk(path, unread).catch((error: unknown) => {
+        if (!isDeleted(error)) unread.push(path);
+        return [];
+      });
       found.push(...inside.map((path) => `${entry.name}/${path}`));
     } else if (entry.isFile() && isMarkdown(entry.name)) {
       found.push(entry.name);
@@ -77,8 +129,16 @@ async function walk(folder: string): Promise<string[]> {
   return found;
 }
 
-/** Paths from the folder, sorted. Rejects when the folder cannot be read. */
-export async function markdownFiles(folder: string): Promise<string[]> {
-  const found = await insideRepository(folder) ? await inRepository(folder) : await walk(folder);
-  return found.sort();
+export interface MarkdownFiles {
+  /** Paths from the folder, sorted. */
+  files: string[];
+  /** Folders inside it that could not be read, so their files can be missing. */
+  unread: string[];
+}
+
+/** Rejects when the folder itself cannot be read. */
+export async function markdownFiles(folder: string): Promise<MarkdownFiles> {
+  const unread: string[] = [];
+  const files = await insideRepository(folder) ? await inRepository(folder, unread) : await walk(folder, unread);
+  return { files: files.sort(), unread };
 }

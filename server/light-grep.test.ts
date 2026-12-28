@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import test, { after } from "node:test";
+import test, { after, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { LIGHT_GREP_INSTRUCTIONS, lightGrepLaunch, lightGrepTool, readMarkdownTool, setFirstLineTool } from "./light-grep.ts";
+import { LIGHT_GREP_INSTRUCTIONS, lightGrepLaunch, lightGrepTool, readMarkdownTool, setFirstLineTool, unreadNote } from "./light-grep.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "light-grep-")));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -159,6 +159,115 @@ test("a long list is cut and says how to go on", async () => {
   const lines = (await list(join(root, "many"))).split("\n");
   assert.equal(lines.filter((line) => line.endsWith("# Many")).length, 400);
   assert.match(lines.at(-1) ?? "", /400 of 401 Markdown files\. Narrow the folder/);
+});
+
+/** Takes permissions away from folders until the test ends. */
+function lock(t: TestContext, paths: string[], mode = 0o000): void {
+  t.after(() => {
+    for (const path of paths) chmodSync(join(root, path), 0o700);
+  });
+  for (const path of paths) chmodSync(join(root, path), mode);
+}
+const unread = (...paths: string[]) => `Not listed, because these folders could not be read:\n${paths.map((path) => join(root, path)).join("\n")}`;
+
+test("a folder inside that cannot be read is named, and the rest is listed", async (t) => {
+  put("closed/a.md", "# A\n");
+  put("closed/shut/b.md", "# B\n");
+  put("closed/flat/c.md", "# C\n");
+  lock(t, ["closed/shut"]);
+  lock(t, ["closed/flat"], 0o400);
+  assert.equal(await list(join(root, "closed")), `${join(root, "closed/a.md")}: # A\n\n${unread("closed/flat", "closed/shut")}`);
+});
+
+test("in a repository, folders that cannot be read are named too, with tracked files or new ones", async (t) => {
+  put("held/a.md", "# A\n");
+  put("held/kept/deeper/b.md", "# B\n");
+  put("held/new/c.md", "# C\n");
+  git("held", "init", "-q");
+  git("held", "add", "a.md", "kept");
+  lock(t, ["held/kept", "held/new"]);
+  assert.equal(await list(join(root, "held")), `${join(root, "held/a.md")}: # A\n\n${unread("held/kept", "held/new")}`);
+});
+
+test("a folder of a repository names only what is in it", async (t) => {
+  put("part/in/a.md", "# A\n");
+  put("part/in/shut/b.md", "# B\n");
+  git("part", "init", "-q");
+  lock(t, ["part/in/shut"]);
+  assert.equal(await list(join(root, "part/in")), `${join(root, "part/in/a.md")}: # A\n\n${unread("part/in/shut")}`);
+});
+
+test("with nothing else to list, the folder that cannot be read is still named", async (t) => {
+  put("void/shut/b.md", "# B\n");
+  lock(t, ["void/shut"]);
+  const text = await list(join(root, "void"));
+  assert.match(text, /^No Markdown files/);
+  assert.ok(text.endsWith(unread("void/shut")), text);
+});
+
+test("a submodule that cannot be read is named", async (t) => {
+  put("holder/top.md", "# Top\n");
+  put("holder/sub/in.md", "# In\n");
+  git("holder", "init", "-q");
+  git("holder", "add", "top.md");
+  git("holder", "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`);
+  lock(t, ["holder/sub"]);
+  assert.equal(await list(join(root, "holder")), `${join(root, "holder/top.md")}: # Top\n\n${unread("holder/sub")}`);
+});
+
+test("the note on thousands of folders that cannot be read is made at once", () => {
+  const folders = Array.from({ length: 10_000 }, (_, index) => join(root, "many", `d${index}`));
+  const before = Date.now();
+  const note = unreadNote([...folders, ...folders.slice(0, 5)]);
+  assert.ok(Date.now() - before < 2000, `took ${Date.now() - before} ms`);
+  assert.match(note, /\nand 9980 more$/);
+});
+
+test("a folder inside a named one is left out, also with a neighbour that sorts between the two", () => {
+  const note = unreadNote(["side/a/x", "side/a b", "side/a", "side/a b"].map((path) => join(root, path)));
+  assert.equal(note, `\n\n${unread("side/a", "side/a b")}`);
+});
+
+test("a link to a pipe is not read, which would never end", async (t) => {
+  put("piped/a.md", "# A\n");
+  const pipe = join(root, "piped/pipe");
+  execFileSync("mkfifo", [pipe]);
+  symlinkSync("pipe", join(root, "piped/b.md"));
+  git("piped", "init", "-q");
+  // Ends the wait of a read that did open the pipe, so that this test then fails and does not hang.
+  const writer = spawn("sh", ["-c", 'sleep 2; echo "# Read" > "$0"', pipe], { stdio: "ignore" });
+  t.after(() => writer.kill());
+  assert.equal(await list(join(root, "piped")), `${join(root, "piped/a.md")}: # A`);
+});
+
+test("a broken submodule is named, and the rest is listed", async () => {
+  put("torn/top.md", "# Top\n");
+  put("torn/sub/in.md", "# In\n");
+  put("torn/sub/.git", "gitdir: ../gone\n");
+  git("torn", "init", "-q");
+  git("torn", "add", "top.md");
+  git("torn", "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`);
+  assert.equal(await list(join(root, "torn")), `${join(root, "torn/top.md")}: # Top\n\n${unread("torn/sub")}`);
+});
+
+test("Git is asked for files in its own language, because its warnings are read", async (t) => {
+  put("spoken/a.md", "# A\n");
+  git("spoken", "init", "-q");
+  // A git that notes the language it was asked in, and then does git's work.
+  const log = join(root, "languages");
+  put("spy/git", `#!/bin/sh\necho "$LC_ALL $*" >> '${log}'\nPATH="$SPY_PATH" exec git "$@"\n`);
+  chmodSync(join(root, "spy/git"), 0o755);
+  const saved = { PATH: process.env.PATH, LC_ALL: process.env.LC_ALL, SPY_PATH: process.env.SPY_PATH };
+  t.after(() => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  Object.assign(process.env, { PATH: `${join(root, "spy")}${delimiter}${saved.PATH}`, SPY_PATH: saved.PATH, LC_ALL: "pt_BR.UTF-8" });
+  await list(join(root, "spoken"));
+  const listings = readFileSync(log, "utf8").split("\n").filter((line) => line.includes("ls-files"));
+  assert.deepEqual([listings.length, listings.filter((line) => !line.startsWith("C "))], [2, []]);
 });
 
 test("a folder that cannot be listed gets a plain answer", async () => {

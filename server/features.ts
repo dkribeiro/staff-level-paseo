@@ -4,6 +4,9 @@ import { dirname, join } from "node:path";
 import { defaultFeatures, featuresSchema, type Features, type FeaturesChange } from "../shared/features.ts";
 import { dataDir } from "./data-dir.ts";
 
+/** In the plugin's data folder. Light grep's hook reads it too. */
+export const FEATURES_FILE = "features.json";
+
 /** What the setup screen sent, over what is saved. */
 export function applyChange(features: Features, { review, ...change }: FeaturesChange): Features {
   return { ...features, ...change, review: { ...features.review, ...review } };
@@ -15,13 +18,24 @@ export class FeaturesStore {
   private writes: Promise<unknown> = Promise.resolve();
 
   constructor(directory = dataDir(), now: () => number = Date.now) {
-    this.path = join(directory, "features.json");
+    this.path = join(directory, FEATURES_FILE);
     this.now = now;
   }
 
   /** Rejects when the file cannot be read, so that broken settings are never taken for new ones. */
   read(): Promise<Features> {
     return this.enqueue(() => this.current());
+  }
+
+  /**
+   * Whether a new agent needs a model. It creates no file, because agents are created before the plugin has
+   * started too. The rule holds while the choices cannot be read.
+   */
+  requiresModel(): Promise<boolean> {
+    return this.enqueue(async () => (await this.load())?.requireModel ?? true).catch((error: unknown) => {
+      console.error(`[staff-level-paseo] ${error instanceof Error ? error.message : String(error)}`);
+      return true;
+    });
   }
 
   update(change: (features: Features) => Features): Promise<Features> {

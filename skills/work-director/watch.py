@@ -8,7 +8,7 @@ PRs come from config pullRequests.queryCommand, or else GitHub (config github), 
 its Paseo record, pauses from the usage guard. Nothing is read from stored copies. Verdicts, first match wins:
   done              the query finds tickets, all closed, and no open PR; never without a tracker
   limit-breach      the orchestrator runs on a provider in config forbiddenProviders
-  error             a tracker or PR command failed or printed something else than asked; nothing is known
+  error             a tracker or PR command failed, did not finish, or printed something else than asked; nothing is known
   paused            the usage guard paused the orchestrator, and it has stopped
   teammate-overlap  an open PR on the front's tickets has another author
   waiting-on-user   an open PR carries a hold label (config holdLabels)
@@ -18,7 +18,7 @@ its Paseo record, pauses from the usage guard. Nothing is read from stored copie
   orchestrator-idle the orchestrator ended its turn and the front is not done
   moving            anything else
 """
-import datetime, glob, importlib.util, json, os, shlex, subprocess, sys
+import concurrent.futures, datetime, glob, importlib.util, json, os, shlex, subprocess, sys
 
 spec = importlib.util.spec_from_file_location("state", os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.py"))
 state = importlib.util.module_from_spec(spec)
@@ -48,6 +48,9 @@ RED = {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"
 NOW = datetime.datetime.now(datetime.timezone.utc)
 DAY = datetime.timedelta(hours=24)
 BUSY = {"running", "initializing"}
+# For a command that hangs, such as one that waits for a password. Short, and the fronts are read at the same
+# time, so that the verdicts arrive before the caller gives up on this script, often after two minutes.
+COMMAND_SECONDS = 30
 
 
 class SourceError(Exception):
@@ -60,7 +63,9 @@ def when(value):
 
 def run(argv):
     try:
-        out = subprocess.run(argv, capture_output=True, text=True, cwd=state.ROOT)
+        out = subprocess.run(argv, capture_output=True, text=True, cwd=state.ROOT, timeout=COMMAND_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise SourceError(f"`{shlex.join(argv)}` did not finish in {COMMAND_SECONDS} seconds")
     except OSError as error:
         raise SourceError(f"{argv[0]}: {error.strerror}")
     if out.returncode != 0:
@@ -214,7 +219,9 @@ def verdict(front, pauses):
 def main():
     pauses = paused()
     running = {fid: fr for fid, fr in state.load()["fronts"].items() if fr["state"] == "running"}
-    results = [{"front": fid, "verdict": v, "facts": facts} for fid, fr in running.items() for v, facts in [verdict(fr, pauses)]]
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        verdicts = pool.map(lambda front: verdict(front, pauses), running.values())
+        results = [{"front": fid, "verdict": v, "facts": facts} for fid, (v, facts) in zip(running, verdicts)]
     if "--json" in sys.argv:
         print(json.dumps(results, indent=2))
         return

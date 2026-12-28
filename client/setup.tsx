@@ -8,11 +8,12 @@ import { useRefreshSetup, useSaveSetup, useSetup, useSetupAgent } from "./setup-
 import { LightGrepStep } from "./setup-light-grep";
 import { ModelStep } from "./setup-model";
 import { OpenStep } from "./setup-open";
+import { RequestsStep } from "./setup-requests";
 import { SchedulesStep } from "./setup-schedules";
 import { SkillsStep } from "./setup-skills";
 import { SuperpowersStep } from "./setup-superpowers";
 import { Button, CompactContext, Failure, Note, REVIEW_SCREEN_ID, SETUP_SCREEN_ID, type Theme } from "./setup-ui";
-import { reviewSwitch, ruleParts, shownChat } from "./setup-view";
+import { modelRuleHint, reviewSwitch, ruleParts, shownChat } from "./setup-view";
 
 const TITLE = "Staff Level Paseo setup";
 const ICON = "ListChecks";
@@ -38,6 +39,24 @@ function ReviewStep({ theme, features, openReview }: ReviewStepProps) {
         <SettingsRow label="Proposals" hint="What the review suggests, for you to answer.">
           <Button theme={theme} label="Open" accessibilityLabel="Open the weekly review" onPress={openReview} />
         </SettingsRow>
+      </SettingsCard>
+      <Failure theme={theme} error={save.error} />
+    </SettingsSection>
+  );
+}
+
+function ModelRuleStep({ theme, on }: { theme: Theme; on: boolean }) {
+  const save = useSaveSetup();
+  return (
+    <SettingsSection title="Model choice">
+      <SettingsCard>
+        <SettingsSwitch
+          label="Refuse agents without a model"
+          hint={modelRuleHint(on)}
+          value={on}
+          disabled={save.isPending}
+          onValueChange={(requireModel) => save.mutate({ requireModel })}
+        />
       </SettingsCard>
       <Failure theme={theme} error={save.error} />
     </SettingsSection>
@@ -97,7 +116,7 @@ function SetupScreen({ theme, layout, navigation, openReview, openSetupScreen, a
     };
     return (
       <CompactContext.Provider value={layout.compact}>
-        <SetupChat theme={theme} layout={layout} navigation={navigation} agentId={chat} agent={running} done={isDone} showForm={showForm} />
+        <SetupChat theme={theme} layout={layout} navigation={navigation} agentId={chat} agent={running} done={isDone} home={data?.home ?? ""} showForm={showForm} />
       </CompactContext.Provider>
     );
   }
@@ -108,6 +127,7 @@ function SetupScreen({ theme, layout, navigation, openReview, openSetupScreen, a
         contentContainerStyle={{ padding: layout.compact ? 16 : 24, gap: 18 }}
       >
         <Failure theme={theme} error={setup.error} />
+        <RequestsStep theme={theme} requests={running?.requests ?? []} home={data?.home ?? ""} />
         {!data && !setup.error ? <Note theme={theme}>Checking your setup…</Note> : null}
         {data ? (
           <>
@@ -130,7 +150,8 @@ function SetupScreen({ theme, layout, navigation, openReview, openSetupScreen, a
               benefits={data.superpowersBenefits}
             />
             <LightGrepStep theme={theme} features={data.features} firstLines={data.firstLines} home={data.home} />
-            <SkillsStep theme={theme} skills={data.skills} home={data.home} />
+            <SkillsStep theme={theme} skills={data.skills} home={data.home} on={data.features.copySkills} />
+            <ModelRuleStep theme={theme} on={data.features.requireModel} />
             <SchedulesStep theme={theme} schedules={data.schedules} />
             <RulesStep theme={theme} rules={data.rules} />
           </>

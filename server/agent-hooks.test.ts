@@ -26,11 +26,12 @@ interface Setup {
   lightGrep?: LightGrepHook;
   readFeatures?: () => Promise<{ lightGrep: { enabled: boolean; folders: string[] } }>;
   active?: boolean;
+  modelRule?: () => boolean;
   models?: () => Promise<{ models?: unknown[]; error?: string | null }>;
 }
 
 function setup(t: TestContext, {
-  pacing = true, start = async () => {}, tokenReadable = true, lightGrep = grepping, active = true,
+  pacing = true, start = async () => {}, tokenReadable = true, lightGrep = grepping, active = true, modelRule = () => true,
   readFeatures = async () => ({ lightGrep: { enabled: false, folders: [] } }),
   models = async () => ({ models: [{ id: "one" }], error: null }),
 }: Setup = {}) {
@@ -62,7 +63,7 @@ function setup(t: TestContext, {
         return { type: "http", url: `http://mcp/${[agentId, lite, ...groups].join("/")}${general ? "" : "?general=0"}${parts.instructions ? "#text" : ""}`, headers: { Authorization: "Bearer x" } };
       },
     },
-    features: { read: readFeatures },
+    features: { read: readFeatures, requiresModel: async () => modelRule() },
     lightGrep,
     active: async () => active,
   });
@@ -156,6 +157,16 @@ test("a new agent without a model is refused, whatever state the plugin is in", 
     const { hooks, logged } = setup(t, options);
     await assert.rejects(hooks.create(createRequest({ model: undefined })), /No model was chosen/);
     assert.deepEqual(logged, []);
+  }
+});
+
+test("the model rule can be switched off and on while the plugin runs, also before anything else is set up", async (t) => {
+  for (const active of [true, false]) {
+    let on = false;
+    const { hooks } = setup(t, { active, modelRule: () => on });
+    await hooks.create(createRequest({ model: undefined }));
+    on = true;
+    await assert.rejects(hooks.create(createRequest({ model: undefined })), /No model was chosen/);
   }
 });
 

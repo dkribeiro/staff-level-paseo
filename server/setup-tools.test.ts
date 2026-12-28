@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { defaultFeatures, type FirstLinesStatus, type SkillStatus } from "../shared/features.ts";
+import { defaultFeatures, type FirstLinesStatus, type SetupChange } from "../shared/features.ts";
 import type { SetupState } from "./setup-questions.ts";
 import { setupTools, type SetupToolsDeps } from "./setup-tools.ts";
 import { SETUP_TOOLS } from "./setup-agent.ts";
@@ -10,9 +10,10 @@ const NOW = "2026-12-27T00:00:00.000Z";
 const helper = { provider: "p", model: "m", effort: "" };
 const lines = (folder: string, missing: number, git = true): FirstLinesStatus => ({ folder, git, total: 5, missing, running: false, error: null });
 
+type Asked = ReturnType<SetupToolsDeps["requests"]["waiting"]>[number];
 const chat = { provider: "p", model: "m", effort: "high" };
 
-function setup(changes: Partial<SetupState> = {}, admits: SetupToolsDeps["agent"]["admits"] = (id) => id === AGENT, choice = chat, heard = true) {
+function setup(changes: Partial<SetupState> = {}, admits: SetupToolsDeps["agent"]["admits"] = async (id) => id === AGENT, choice = chat, heard = true, waiting: Asked[] = []) {
   const calls: unknown[][] = [];
   const state: SetupState = {
     features: { ...defaultFeatures(NOW), helper },
@@ -34,8 +35,12 @@ function setup(changes: Partial<SetupState> = {}, admits: SetupToolsDeps["agent"
   const tools = setupTools({
     setup: {
       look: async (counting) => { assert.equal(counting, "always"); return state; },
-      save: note("save"), skip: note("skip"), installSuperpowers: note("superpowers"), setScheduleModel: note("schedule"),
-      installSkill: async (request) => { calls.push(["install", request]); return { ...request, state: "installed", kept: false } as SkillStatus; },
+      save: note("save"), skip: note("skip"), setScheduleModel: note("schedule"),
+    },
+    requests: {
+      ask: (_state, question, answer) => { calls.push(["ask", question, answer]); return askedChange(answer); },
+      withdraw: (question) => { calls.push(["withdraw", question]); return true; },
+      waiting: () => waiting,
     },
     skills: { keep: note("keep") },
     firstLines: { write: async (folder) => { calls.push(["write", folder]); return lines(folder, 3); } },
@@ -46,6 +51,12 @@ function setup(changes: Partial<SetupState> = {}, admits: SetupToolsDeps["agent"
     (await tools.find((tool) => tool.name === name)!.run(input, agentId)).text
   );
   return { tools, call, calls, state, answer: (question: string, answer: string, more = {}) => call("save_setup_choice", { question, answer, ...more }) };
+}
+
+function askedChange(answer: string): SetupChange {
+  return answer === "replace"
+    ? { kind: "skill", name: "orchestrate", folder: "/s", was: "foreign" }
+    : { kind: "superpowers", provider: answer.slice("install:".length), command: "claude install it" };
 }
 
 test("the agent has the four setup tools, offered to its job only", () => {
@@ -101,29 +112,48 @@ test("each answer is saved at once, and counted for the form", async () => {
   await answer("helper", "p/big");
   await answer("review", "off");
   await answer("superpowers", "no");
-  await answer("superpowers", "install:claude");
   await answer("skill:/s/orchestrate", "keep");
-  await answer("skill:/s/orchestrate", "replace");
-  await answer("skill:/s/agent-summary", "replace");
   await answer("schedule:s1", "m");
-  assert.deepEqual(calls.filter(([name]) => name !== "noted"), [
+  assert.deepEqual(calls.filter(([name]) => name !== "noted" && name !== "withdraw"), [
     ["save", { helper: { provider: "p", model: "m", effort: "high" } }],
     ["save", { helper: { provider: "p", model: "big", effort: "" } }],
     ["save", { review: { enabled: false } }],
     ["save", { superpowers: "declined" }],
-    ["superpowers", "claude"],
     ["keep", { name: "orchestrate", folder: "/s" }],
-    ["install", { name: "orchestrate", folder: "/s", replace: true }],
-    ["install", { name: "agent-summary", folder: "/s", replace: true }],
     ["schedule", "s1", "m"],
   ]);
-  assert.equal(calls.filter(([name]) => name === "noted").length, 9);
+  assert.equal(calls.filter(([name]) => name === "noted").length, 6);
+});
+
+test("replacing a skill and installing superpowers only put a button before the developer", async () => {
+  const { answer, calls } = setup();
+  const replace = await answer("skill:/s/orchestrate", "replace");
+  assert.match(replace, /^Not done yet[^]*"Replace the skill"[^]*end your turn/);
+  assert.match(await answer("superpowers", "install:claude"), /^Not done yet[^]*"Install superpowers"/);
+  assert.deepEqual(calls, [["ask", "skill:/s/orchestrate", "replace"], ["ask", "superpowers", "install:claude"]]);
+});
+
+test("another answer to the question takes the button away", async () => {
+  const { answer, call, calls } = setup();
+  await answer("skill:/s/orchestrate", "keep");
+  await answer("superpowers", "no");
+  await call("skip_setup_question", { question: "skill:/s/agent-summary" });
+  assert.deepEqual(calls.filter(([name]) => name === "withdraw").map(([, question]) => question), ["skill:/s/orchestrate", "superpowers", "skill:/s/agent-summary"]);
+});
+
+test("the agent sees what waits for a button, and cannot finish before that is answered", async () => {
+  const waiting: Asked[] = [{ id: "r1", state: "running", question: "superpowers", answer: "install:claude", open: false, change: askedChange("install:claude") }];
+  const { call, calls } = setup({ features: { ...defaultFeatures(NOW), helper, settledQuestions: ["review", "light-grep"] }, skills: [], superpowers: null, schedules: [] }, undefined, chat, true, waiting);
+  const text = await call("read_setup");
+  assert.deepEqual(JSON.parse(text.slice(text.indexOf("{"))).waitingForTheButton, [{ question: "superpowers", answer: "install:claude", state: "running" }]);
+  assert.match(await call("finish_setup"), /^Not finished[^]*superpowers/);
+  assert.deepEqual(calls, []);
 });
 
 test("light grep takes the folders that lack first lines, and starts the writing there", async () => {
   const { answer, calls } = setup();
   assert.match(await answer("light-grep", "on", { folders: ["/one"] }), /Saved.*\/one/s);
-  assert.deepEqual(calls, [["save", { lightGrep: { enabled: true, folders: ["/one"] } }], ["write", "/one"], ["noted"]]);
+  assert.deepEqual(calls, [["save", { lightGrep: { enabled: true, folders: ["/one"] } }], ["write", "/one"], ["withdraw", "light-grep"], ["noted"]]);
 });
 
 test("light grep without a folder only switches it on or off, and keeps the folders picked before", async () => {
@@ -157,7 +187,7 @@ test("a change that fails tells the agent why", async () => {
   const { tools } = setup();
   const failing = setupTools({
     ...({ setup: { look: async () => setup().state, save: async () => { throw new Error("disk full"); } } } as unknown as SetupToolsDeps),
-    agent: { admits: () => true, heardDeveloper: () => true, choice: () => null, noteSave: () => assert.fail("not saved"), finish: () => {} },
+    agent: { admits: async () => true, heardDeveloper: () => true, choice: () => null, noteSave: () => assert.fail("not saved"), finish: () => {} },
   });
   assert.equal(tools.length, failing.length);
   assert.match((await failing[1]!.run({ question: "review", answer: "off" }, AGENT)).text, /^Not saved: disk full/);
@@ -182,7 +212,7 @@ test("after one install of superpowers, the agent hears where it is missing too"
 test("a skipped question stays as it is", async () => {
   const { call, calls } = setup();
   assert.match(await call("skip_setup_question", { question: "review" }), /Skipped/);
-  assert.deepEqual(calls, [["skip", "review"], ["noted"]]);
+  assert.deepEqual(calls, [["skip", "review"], ["withdraw", "review"], ["noted"]]);
 });
 
 test("the agent can finish only when nothing is open", async () => {

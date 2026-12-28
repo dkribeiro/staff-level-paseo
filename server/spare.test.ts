@@ -44,3 +44,10 @@ test("a source with two logins gets no estimate, because spend cannot be split b
   ]);
   assert.match(spareText(spare), /claude: room unknown\.$/m);
 });
+
+test("a window that resets within 15 minutes is said to count from the next one", async () => {
+  const session = async (resetsAt: string) =>
+    spareText(await capacity(reading(claude, { five_hour: { usedPct: 95, resetsAt } })));
+  assert.match(await session("2026-12-25T14:54:00.000Z"), /five_hour, counted from the next window as this one resets within 15 minutes: 0% used, /);
+  assert.match(await session("2026-12-25T15:00:00.000Z"), /five_hour 95% used, /);
+});

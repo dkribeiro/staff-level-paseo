@@ -555,6 +555,119 @@ test("resumes an early pause sooner when its report drops below the threshold, b
   assert.ok(await waiting("limit"));
 });
 
+const openCode = { status: "idle", provider: "opencode", model: "opencode-go/kimi-k3.1-pro" } as const;
+/** An early pause of an OpenCode agent whose rolling window resets in an hour. An older version saved no window. */
+const rollingWait = (changes: Partial<WaitingAgent> = {}) =>
+  waitingAgent("a1", { reason: "early", provider: "opencode", reportId: "opencode-go", windowId: "rolling", ...changes });
+const rolling = (usedPct: number | null, resetsAt: string | null) => reading(openCodeGo, { rolling: { usedPct, resetsAt } });
+const gaps = {
+  "has no reset time": rolling(92, null),
+  "has no reset time, used up": rolling(100, null),
+  "has no used share": rolling(null, inHours(1)),
+  "puts the reset too far to pause early": rolling(92, inHours(7)),
+  "has no windows": { ...reading(openCodeGo), windows: [] },
+  "does not have the window": { ...reading(openCodeGo), windows: [] },
+};
+
+for (const [gap, report] of Object.entries(gaps)) {
+  for (const [saved, windowId] of [["", "rolling"], [", saved by an older version", undefined]] as const) {
+    if (gap === "does not have the window" && !windowId) continue;
+    test(`an early pause${saved} does not end early when the reading ${gap}`, async (t) => {
+      const daemon = new FakeDaemon();
+      daemon.add("a1", openCode);
+      daemon.host = [gap === "does not have the window" ? { ...report, windows: rolling(5, inHours(1)).windows.slice(1) } : report];
+      const { guard, passHours } = await setup(t, { state: { waiting: [rollingWait({ windowId })] }, daemon });
+      assert.deepEqual(daemon.sent, []);
+      passHours(1);
+      await guard.tick();
+      // A reading that moved the reset puts the resume off once more, up to that reset.
+      passHours(6);
+      await guard.tick();
+      assert.equal(daemon.sent.length, 1, "its time always comes");
+    });
+  }
+}
+
+for (const [saved, windowId] of [["", "five_hour"], [", saved by an older version", undefined]] as const) {
+  test(`a window too long to pause early does not hold an early pause${saved}`, async (t) => {
+    const daemon = new FakeDaemon();
+    daemon.add("a1", { status: "idle" });
+    daemon.host = [reading(claude, { weekly: { usedPct: 95 } })];
+    await setup(t, { state: { waiting: [waitingAgent("a1", { reason: "early", reportId: "claude", windowId })] }, daemon });
+    assert.equal(daemon.sent.length, 1);
+  });
+}
+
+test("an early pause keeps the window that caused it", async (t) => {
+  const daemon = new FakeDaemon();
+  daemon.add("a1");
+  daemon.usage.set("a1", [nearLimit()]);
+  const { waiting } = await setup(t, { daemon });
+  assert.equal((await waiting("a1"))?.windowId, "five_hour");
+});
+
+for (const reason of ["early", "limit"] as const) {
+  test(`a due resume after a ${reason} stop waits for a reset that moved, while the reading would pause the agent`, async (t) => {
+    const daemon = new FakeDaemon();
+    daemon.add("a1", openCode);
+    daemon.usage.set("a1", [rolling(92, inHours(3))]);
+    const { guard, passHours, waiting } = await setup(t, { state: { waiting: [rollingWait({ reason })] }, daemon });
+    passHours(1);
+    await guard.tick();
+    assert.deepEqual(daemon.sent, []);
+    assert.equal((await waiting("a1"))?.resumeAfter, inHours(3));
+    passHours(2);
+    await guard.tick();
+    assert.equal(daemon.sent.length, 1, "a reset in the past holds nothing");
+  });
+}
+
+test("a due resume goes ahead shortly before a reset, and the agent is not paused again", async (t) => {
+  const daemon = new FakeDaemon();
+  daemon.add("a1", openCode);
+  daemon.usage.set("a1", [rolling(92, inHours(1.2))]);
+  const { guard, passHours, waiting } = await setup(t, { state: { waiting: [rollingWait()] }, daemon });
+  passHours(1);
+  await guard.tick();
+  daemon.change("a1", { status: "running" });
+  await guard.tick();
+  assert.deepEqual(daemon.sent.map(({ text }) => text), [RESUME_PROMPT]);
+  assert.equal(await waiting("a1"), undefined);
+});
+
+/** A window without a length that resets in 12 minutes, so shortly before its reset. */
+const lateReading = (usedPct: number) => reading(openCodeGo, { rolling: { usedPct, resetsAt: inHours(0.2) } });
+const lateWait = () => waitingAgent("a1", { reason: "early", provider: "opencode", reportId: "opencode-go", resumeAfter: inHours(0.2) });
+
+test("shortly before the reset, an early pause still waits while the reading is over the threshold", async (t) => {
+  const daemon = new FakeDaemon();
+  daemon.add("a1", { status: "idle", provider: "opencode", model: "opencode-go/kimi-k3.1-pro" });
+  daemon.host = [lateReading(92)];
+  const { guard, passHours, waiting } = await setup(t, { state: { waiting: [lateWait()] }, daemon });
+  assert.deepEqual(daemon.sent, []);
+  passHours(0.2);
+  await guard.tick();
+  assert.deepEqual(daemon.sent.map(({ text }) => text), [RESUME_PROMPT]);
+  assert.equal(await waiting("a1"), undefined);
+});
+
+test("shortly before the reset, an early pause ends when the reading is below the threshold", async (t) => {
+  const daemon = new FakeDaemon();
+  daemon.add("a1", { status: "idle", provider: "opencode", model: "opencode-go/kimi-k3.1-pro" });
+  daemon.host = [lateReading(89)];
+  await setup(t, { state: { waiting: [lateWait()] }, daemon });
+  assert.deepEqual(daemon.sent.map(({ agentId }) => agentId), ["a1"]);
+});
+
+test("shortly before the reset, a running agent is not paused", async (t) => {
+  const daemon = new FakeDaemon();
+  daemon.add("a1", { provider: "opencode", model: "opencode-go/kimi-k3.1-pro" });
+  daemon.usage.set("a1", [lateReading(92)]);
+  const { waiting } = await setup(t, { daemon });
+  assert.deepEqual(daemon.sent, []);
+  assert.equal(await waiting("a1"), undefined);
+});
+
 test("resumes after a reset three weeks away, and not before", async (t) => {
   const daemon = new FakeDaemon();
   daemon.add("a1", { status: "idle", provider: "opencode", model: "opencode-go/kimi-k3.1-pro" });

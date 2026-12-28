@@ -12,9 +12,14 @@ const holderSchema = z.object({
   startedAt: z.number(),
   /** The review agent, once there is one. */
   agentId: z.string().nullable(),
-  /** False while the lock is only held to take stock. */
+  /** False while the lock is only held to write down what was seen. */
   reviewing: z.boolean().default(false),
+  /** New for each time the lock is taken. Null in a lock file of a version before this one. */
+  token: z.string().nullable().default(null),
 });
+
+/** Whether it is less than an hour from now, in both directions: a clock that was ahead may have been set right. */
+const isRecent = (at: number, now: number) => Math.abs(now - at) < STALE_MS;
 
 export type LockHolder = z.output<typeof holderSchema>;
 
@@ -57,7 +62,7 @@ export class ReviewLock {
       if (!(await this.claim(before))) return null;
       await rm(this.path, { force: true });
     }
-    const own: LockHolder = { pid: process.pid, startedAt: this.now(), agentId: null, reviewing };
+    const own: LockHolder = { pid: process.pid, startedAt: this.now(), agentId: null, reviewing, token: randomUUID() };
     const temporaryPath = await this.writeAside(own);
     try {
       // A link fails when the lock exists, and never shows a half-written one.
@@ -73,30 +78,48 @@ export class ReviewLock {
   }
 
   /** True for the first to ask about this abandoned lock. The claim stays, for any that read it earlier. */
-  private async claim({ pid, startedAt }: LockHolder): Promise<boolean> {
-    const claim = `${this.path}.${pid}-${startedAt}.taken`;
+  private async claim({ pid, startedAt, token }: LockHolder): Promise<boolean> {
+    const claim = `${this.path}.${token ?? `${pid}-${startedAt}`}.taken`;
     try {
       await writeFile(claim, "", { flag: "wx", mode: 0o600 });
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       // Its maker stopped before it removed the lock: clear the claim, for the next try.
-      if (this.now() - (await stat(claim)).mtimeMs >= STALE_MS) await rm(claim, { force: true });
+      if (!isRecent((await stat(claim)).mtimeMs, this.now())) await rm(claim, { force: true });
       return false;
     }
   }
 
-  async note(change: Partial<Pick<LockHolder, "agentId" | "reviewing">>): Promise<void> {
-    if (!this.own) return;
-    this.own = { ...this.own, ...change };
-    // Renamed into place: a half-written lock would be taken for an abandoned one.
-    await rename(await this.writeAside(this.own), this.path);
+  /** Whether the lock is still this one's. Not when it is old: another may be taking it now. */
+  async isMine(): Promise<boolean> {
+    const own = await this.held();
+    return own !== null && this.live(own);
   }
 
+  /** Only while the lock is still this one's. False when it is not. */
+  async note(change: Partial<Pick<LockHolder, "agentId" | "reviewing">>): Promise<boolean> {
+    const own = await this.held();
+    if (!own || !this.live(own)) return false;
+    this.own = { ...own, ...change };
+    // Renamed into place: a half-written lock would be taken for an abandoned one.
+    await rename(await this.writeAside(this.own), this.path);
+    return true;
+  }
+
+  /** Leaves the lock alone when another has taken it over. */
   async release(): Promise<void> {
-    if (!this.own) return;
+    const own = await this.held();
     this.own = null;
+    // Once it is old, another may be taking it: the one that claims it removes it.
+    if (!own || !(this.live(own) || await this.claim(own))) return;
     await rm(this.path, { force: true });
+  }
+
+  /** What this one holds, or null when it holds nothing or lost it to another. */
+  private async held(): Promise<LockHolder | null> {
+    if (!this.own) return null;
+    return (await this.read())?.token === this.own.token ? this.own : null;
   }
 
   private async writeAside(holder: LockHolder): Promise<string> {
@@ -108,7 +131,7 @@ export class ReviewLock {
   }
 
   private live(holder: LockHolder): boolean {
-    return alive(holder.pid) && this.now() - holder.startedAt < STALE_MS;
+    return alive(holder.pid) && isRecent(holder.startedAt, this.now());
   }
 
   private async read(): Promise<LockHolder | null> {

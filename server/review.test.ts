@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, unlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -710,6 +710,49 @@ test("withdraws a deletion that no longer holds", async () => {
   assert.deepEqual((await weekly.read()).proposals, []);
 });
 
+test("without a model or a due review, the hourly look reads no usage, and still notes since when a skill is there", async () => {
+  const { review, after, features, history, ran } = await setup();
+  const { helper } = await features.read();
+  await features.update((value) => ({ ...value, helper: null }));
+  const weekly = review();
+  history.failure = "nobody needs the history now";
+  Object.defineProperty(ran, "outside", { get: () => assert.fail("nobody needs the providers now") });
+
+  await weekly.tick();
+  await features.update((value) => ({ ...value, helper }));
+  await weekly.tick();
+  assert.equal((await weekly.read()).error, null);
+  assert.deepEqual(history.searched, []);
+
+  Object.defineProperty(ran, "outside", { value: [] });
+  history.failure = null;
+  await after(15);
+  await weekly.tick();
+  assert.deepEqual((await weekly.read()).proposals.map(({ target }) => target), ["idle"], "counted from the first look");
+});
+
+test("while a deletion waits for an answer, the hourly look searches only for that item, and does not hold the lock", async () => {
+  const { weekly, deletion, history, home, clock, dataDir, useSkill } = await withDeletion();
+  await put(join(home, ".claude/skills/another/SKILL.md"));
+  clock.now += 3_600_000;
+  history.searched.length = 0;
+  const release = hold(history);
+
+  const looking = weekly.tick();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await assert.rejects(readFile(join(dataDir, "review.lock")), "held while it reads");
+  release();
+  await looking;
+  assert.ok(await deletion());
+  assert.ok(history.searched.length > 0);
+  assert.deepEqual(history.searched.filter((text) => !text.startsWith("skills/idle")), []);
+
+  useSkill();
+  clock.now += 3_600_000;
+  await weekly.tick();
+  assert.equal(await deletion(), undefined, "still withdrawn within the hour");
+});
+
 async function put(path: string, content = "x"): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, content);
@@ -1011,4 +1054,82 @@ test("tells the agent and the user how many summaries were left out", async () =
   const { notes } = await weekly.read();
   assert.ok(notes.some((note) => /2 older summaries and reviews were not read/.test(note)), notes.join());
   assert.ok(notes.some((note) => /_notes\/agents/.test(note)), notes.join());
+});
+
+test("tells the user which links were not followed", async () => {
+  const { review, after, home, project } = await setup();
+  await put(join(home, "elsewhere/summary-1.md"));
+  await symlink(join(home, "elsewhere"), join(project, "_notes/agents/linked"));
+  const weekly = review();
+  await after(8);
+
+  await weekly.tick();
+
+  const { notes } = await weekly.read();
+  assert.ok(notes.some((note) => note.includes("Links are not followed") && note.includes(join(project, "_notes/agents/linked"))), notes.join());
+});
+
+const OVER_AN_HOUR = 61 * 60_000;
+
+test("a run that lost its lock to another instance starts no agent and leaves the other's record alone", async () => {
+  const { review, after, agent, history, clock, creates, features, dataDir } = await setup();
+  const weekly = review();
+  const reloaded = review();
+  agent.tools = reloaded.tools();
+  await after(8);
+  const release = hold(history);
+  const slow = weekly.tick();
+  while (history.refreshes === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+  // The computer sleeps, and the plugin is reloaded.
+  clock.now += OVER_AN_HOUR;
+  history.hold = null;
+  await reloaded.tick();
+  const record = await readFile(join(dataDir, "proposals.json"), "utf8");
+  const { lastRunAt } = (await features.read()).review;
+  clock.now += 1_000;
+  release();
+  await slow;
+
+  assert.equal(creates.length, 1);
+  assert.equal(await readFile(join(dataDir, "proposals.json"), "utf8"), record);
+  assert.equal((await features.read()).review.lastRunAt, lastRunAt);
+  assert.equal((await reloaded.read()).error, null);
+});
+
+test("an agent that exists only after the lock got old is archived at once, and the review stays due", async () => {
+  const { review, after, agent, clock, creates, archived, features } = await setup();
+  const weekly = review();
+  await after(8);
+  agent.script = async (call) => {
+    clock.now += OVER_AN_HOUR;
+    await nothing(call, {} as PaseoAgentCreateOptions);
+  };
+
+  await weekly.tick();
+
+  assert.deepEqual(archived, ["agent-1"]);
+  assert.equal((await features.read()).review.lastRunAt, null);
+  assert.match((await weekly.read()).error ?? "", /more than an hour/);
+  agent.script = nothing;
+  await weekly.tick();
+  assert.equal(creates.length, 2);
+  assert.ok((await features.read()).review.lastRunAt);
+  assert.equal((await weekly.read()).error, null);
+});
+
+test("a clock that was ahead does not stop the review, and one that was seconds ahead starts no second one", async () => {
+  const { review, after, clock, creates } = await setup();
+  const weekly = review();
+  await after(38);
+  await weekly.tick();
+  assert.equal(creates.length, 1);
+  clock.now -= 5_000;
+  await weekly.tick();
+  assert.equal(creates.length, 1);
+  // The clock was a month ahead, and is set right.
+  await after(-30);
+  await weekly.tick();
+  assert.equal(creates.length, 2);
+  await weekly.tick();
+  assert.equal(creates.length, 2);
 });

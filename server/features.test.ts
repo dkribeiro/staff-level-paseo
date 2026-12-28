@@ -22,6 +22,7 @@ test("the first read creates the file, with the weekly review waiting for a mode
   assert.deepEqual(saved, {
     helper: null, lightGrep: { enabled: false, folders: [] }, review: { enabled: true, lastRunAt: null },
     keep: [], superpowers: "ask", setupCompletedAt: null, settledQuestions: [], installedAt: NOW, settledSkills: [],
+    requireModel: true, copySkills: true,
   });
 });
 
@@ -72,4 +73,27 @@ test("a change from the setup screen keeps what the server owns", async (t) => {
   const changed = applyChange(features, { review: { enabled: false }, superpowers: "declined" });
   assert.deepEqual(changed, { ...features, review: { enabled: false, lastRunAt: NOW }, superpowers: "declined" });
   assert.deepEqual(applyChange(changed, { helper: null }), changed);
+});
+
+test("settings saved before the two switches load with both on, and another change does not touch them", async (t) => {
+  const { open, path } = await setup(t);
+  const { requireModel, copySkills, ...old } = await open().read();
+  await writeFile(path, JSON.stringify({ ...old, keep: ["tool:a"] }));
+  const loaded = await open().read();
+  assert.deepEqual([loaded.requireModel, loaded.copySkills, loaded.keep], [true, true, ["tool:a"]]);
+  const off = applyChange(loaded, { requireModel: false, copySkills: false });
+  assert.deepEqual([off.requireModel, off.copySkills], [false, false]);
+  assert.deepEqual(applyChange(off, { superpowers: "declined" }), { ...off, superpowers: "declined" });
+});
+
+test("the model rule holds unless the file says that it is off, and asking creates no file", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { open, path } = await setup(t);
+  const store = open();
+  assert.equal(await store.requiresModel(), true);
+  await assert.rejects(readFile(path), /ENOENT/);
+  await store.update((features) => applyChange(features, { requireModel: false }));
+  assert.equal(await store.requiresModel(), false);
+  await writeFile(path, "{broken");
+  assert.equal(await store.requiresModel(), true);
 });

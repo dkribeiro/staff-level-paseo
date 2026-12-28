@@ -1,37 +1,44 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { SetupRequest } from "../shared/features.ts";
 import {
   chatText,
+  choiceBlocker,
   connectionText,
+  copySkillsHint,
+  dateLabel,
   draftOf,
   errorText,
   firstLinesText,
   formIsOld,
-  modelNote,
   helperFromDraft,
+  helperNote,
   helperText,
-  liteModel,
-  offersWrite,
-  providerName,
-  choiceBlocker,
-  dateLabel,
   homePath,
-  usageName,
-  ruleParts,
-  sameHelper,
-  shortPath,
-  skillRows,
+  installButton,
+  canAnswer,
+  requestOnTop,
+  requestsTitle,
+  liteModel,
+  modelNote,
+  modelRuleHint,
   modelsOf,
+  offersWrite,
   projectRows,
   providerChoices,
+  providerName,
+  requestView,
   reviewSwitch,
-  skillView,
-  superpowersView,
-  installButton,
+  ruleParts,
+  sameHelper,
   scheduleText,
   setupBusy,
+  shortPath,
   shownChat,
-  helperNote,
+  skillRows,
+  skillView,
+  superpowersView,
+  usageName,
   writeBlocker,
 } from "./setup-view.ts";
 
@@ -66,35 +73,35 @@ test("a skill with one state in both folders is one row", () => {
     skill("agent-summary", "/h/.claude/skills", "missing"),
     skill("orchestrate", "/h/.agents/skills", "installed"),
     skill("agent-summary", "/h/.agents/skills", "missing"),
-  ]);
+  ], "/h");
   assert.deepEqual(rows.map(({ name, state, where, folders }) => [name, state, where, folders.length]), [
     ["agent-summary", "missing", "Not installed in both folders", 2],
     ["orchestrate", "installed", "Installed in both folders", 2],
   ]);
 });
 
-test("folders that differ keep a row each, and say which folder", () => {
+test("folders that differ keep a row each, and say which folder as the rest of the screen does", () => {
   const rows = skillRows([
     skill("orchestrate", "/h/.claude/skills", "installed"),
     skill("orchestrate", "/h/.agents/skills", "foreign"),
-  ]);
+  ], "/h");
   assert.deepEqual(rows.map(({ where, folders }) => [where, folders.map(({ folder }) => folder)]), [
-    ["…/.agents/skills: Not from this plugin", ["/h/.agents/skills"]],
-    ["…/.claude/skills: Installed", ["/h/.claude/skills"]],
+    ["~/.agents/skills: Not from this plugin", ["/h/.agents/skills"]],
+    ["~/.claude/skills: Installed", ["/h/.claude/skills"]],
   ]);
-  assert.equal(skillRows([skill("x", "/h/.claude/skills", "installed")])[0]?.where, "Installed");
+  assert.equal(skillRows([skill("x", "/h/.claude/skills", "installed")], "/h")[0]?.where, "Installed");
 });
 
 test("a skill the user kept is not asked about again, and can still be replaced", () => {
   const [row] = skillRows([
     skill("orchestrate", "/h/.claude/skills", "changed", true),
     skill("orchestrate", "/h/.agents/skills", "changed", true),
-  ]);
+  ], "/h");
   assert.deepEqual([row?.where, row?.actions], ["You changed it in both folders. Kept as it is.", ["replace"]]);
   const halfKept = skillRows([
     skill("orchestrate", "/h/.claude/skills", "changed"),
     skill("orchestrate", "/h/.agents/skills", "changed", true),
-  ]);
+  ], "/h");
   assert.deepEqual(halfKept.map(({ where, actions }) => [where, actions]), [
     ["You changed it in both folders", ["replace", "keep"]],
   ]);
@@ -180,7 +187,7 @@ test("a model that is already saved is not saved again", () => {
   assert.equal(sameHelper(null, helper), false);
 });
 
-const chat = (state: "active" | "finished" | "ended" | "failed", message: string | null = null) => ({ agentId: "a1", state, message, saves: 0 });
+const chat = (state: "active" | "finished" | "ended" | "failed", message: string | null = null) => ({ agentId: "a1", state, message, saves: 0, requests: [] });
 
 test("the screen opens on the chat of an agent at work, and stays there when it ends", () => {
   assert.equal(shownChat(undefined, null), null);
@@ -389,4 +396,55 @@ test("a button that waits for a model choice says what is missing", () => {
 test("a date has the hour without a leading zero, as the usage screen writes it", () => {
   const value = new Date(2026, 0, 3, 7, 18).toISOString();
   assert.equal(dateLabel(value), new Date(value).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }));
+});
+
+const askedSkill: SetupRequest = { id: "r1", state: "asked", change: { kind: "skill", name: "orchestrate", folder: "/home/ana/.claude/skills", was: "foreign" } };
+const askedInstall: SetupRequest = { id: "r2", state: "asked", change: { kind: "superpowers", provider: "p", command: "p install it" } };
+
+test("a request says what will happen before the developer presses, and its button is named after the action", () => {
+  const skill = requestView(askedSkill, "/home/ana", String);
+  assert.match(skill.title, /orchestrate/);
+  assert.match(skill.text, /~\/\.claude\/skills[^]*not from this plugin[^]*old copy is backed up first/);
+  assert.deepEqual([skill.command, skill.yes, skill.no], [null, "Replace the skill", "Do not replace"]);
+  const install = requestView(askedInstall, "/home/ana", () => "Prov");
+  assert.deepEqual([install.title, install.command], ["Install superpowers for Prov?", "p install it"]);
+  assert.deepEqual([install.yes, install.no], ["Install superpowers", "Do not install"]);
+});
+
+test("a screen reader hears which skill or place each button is for", () => {
+  const labels = ["/one", "/two"].flatMap((folder) => {
+    const { yesLabel, noLabel } = requestView({ ...askedSkill, change: { ...askedSkill.change, folder } as SetupRequest["change"] }, "/home/ana", String);
+    return [yesLabel, noLabel];
+  });
+  assert.equal(new Set(labels).size, 4);
+});
+
+test("a change that is being made cannot be refused, and a running install holds the others back", () => {
+  for (const request of [askedSkill, askedInstall]) {
+    const view = requestView({ ...request, state: "running" }, "/home/ana", String);
+    assert.equal(view.no, null);
+    assert.match(view.yes, /ing…$/);
+  }
+  const running = { ...askedInstall, id: "r3", state: "running" } as const;
+  assert.equal(canAnswer(askedInstall, [askedSkill, askedInstall]), true);
+  assert.equal(canAnswer(askedInstall, [{ ...askedSkill, state: "running" }, askedInstall]), true);
+  assert.equal(canAnswer(askedInstall, [running, askedInstall]), false);
+  assert.equal(canAnswer(askedSkill, [running, askedSkill]), true);
+  assert.equal(canAnswer(running, [running]), false);
+});
+
+test("each switch says what off means", () => {
+  assert.match(modelRuleHint(false), /^Off\.[^]*without this plugin/);
+  assert.match(copySkillsHint(false), /^Off\.[^]*stay[^]*install one/);
+  for (const hint of [modelRuleHint, copySkillsHint]) assert.doesNotMatch(hint(true), /Off/);
+});
+
+test("over the chat, one request shows at a time: the first that can be answered, and how many there are", () => {
+  const running = { ...askedInstall, id: "r3", state: "running" } as const;
+  assert.equal(requestOnTop([]), null);
+  assert.equal(requestOnTop([askedSkill, askedInstall]), askedSkill);
+  assert.equal(requestOnTop([running, askedSkill]), askedSkill, "an install can take minutes");
+  assert.equal(requestOnTop([askedInstall, running]), running, "what the other one waits for");
+  assert.match(requestsTitle(2), /: 1 of 2$/);
+  assert.doesNotMatch(requestsTitle(1), /of/);
 });

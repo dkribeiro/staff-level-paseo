@@ -61,3 +61,12 @@ test("moves a corrupt file aside, keeps its content and says so", async () => {
   // The report stays with the saved file.
   assert.equal((await new ReviewStore(directory).read()).setAside, file.setAside);
 });
+
+test("two instances in one process can write at the same time", async () => {
+  const directory = await folder();
+  const stores = [new ReviewStore(directory), new ReviewStore(directory)];
+
+  await Promise.all(Array.from({ length: 100 }, (_, index) => stores[index % 2]!.update((file) => ({ ...file, leftOut: index }))));
+
+  assert.deepEqual(await readdir(directory), ["proposals.json"]);
+});

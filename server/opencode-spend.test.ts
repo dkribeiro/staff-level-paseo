@@ -61,12 +61,22 @@ test("finds the database under XDG_DATA_HOME or the home directory", () => {
   assert.equal(openCodeDbPath({ XDG_DATA_HOME: "" }, "/home/me"), "/home/me/.local/share/opencode/opencode.db");
 });
 
+test("a database that cannot be looked at is not a missing one", async (t) => {
+  const { store } = await fixture(t);
+  const directory = await temporaryDirectory(t);
+  await writeFile(join(directory, "file"), "");
+
+  // A stat through a file fails, though not because nothing is there.
+  await assert.rejects(new OpenCodeSpend(join(directory, "file", "opencode.db")).scan(store), { code: "ENOTDIR" });
+  assert.equal((await new OpenCodeSpend(join(directory, "none.db")).scan(store)).status, "missing");
+});
+
 test("counts reasoning as output", async (t) => {
   const { store, session, message, reader } = await fixture(t);
   session("root");
   message("m1", "root", reply());
 
-  assert.deepEqual(await reader.scan(store), { status: "ok", sessions: 1, changed: 1, calls: 1 });
+  assert.deepEqual(await reader.scan(store), { status: "ok", sessions: 1, changed: 1, calls: 1, failed: 0 });
 
   assert.deepEqual(store.usageAfter(0), [{
     sessionId: "root",
@@ -103,7 +113,7 @@ test("skips replies without tokens and unreadable JSON", async (t) => {
   message("broken", "root", "{");
   message("user", "root", reply(), 1, "user");
 
-  assert.deepEqual(await reader.scan(store), { status: "ok", sessions: 1, changed: 1, calls: 1 });
+  assert.deepEqual(await reader.scan(store), { status: "ok", sessions: 1, changed: 1, calls: 1, failed: 0 });
   assert.equal(store.usageAfter(0)[0]?.calls, 1);
 });
 
@@ -114,7 +124,7 @@ test("updates an unfinished reply instead of counting it twice", async (t) => {
   await reader.scan(store);
 
   message("m1", "root", reply({ tokens: { input: 20, output: 30, reasoning: 0, cache: { read: 3, write: 2 } } }), 2);
-  assert.deepEqual(await reader.scan(store), { status: "ok", sessions: 1, changed: 1, calls: 1 });
+  assert.deepEqual(await reader.scan(store), { status: "ok", sessions: 1, changed: 1, calls: 1, failed: 0 });
 
   const [row] = store.usageAfter(0);
   assert.equal(row?.calls, 1);
@@ -128,7 +138,7 @@ test("an unchanged session is not read again", async (t) => {
   await reader.scan(store);
   message("later-user-turn", "root", {}, 9, "user");
 
-  assert.deepEqual(await reader.scan(store), { status: "ok", sessions: 1, changed: 0, calls: 0 });
+  assert.deepEqual(await reader.scan(store), { status: "ok", sessions: 1, changed: 0, calls: 0, failed: 0 });
 });
 
 test("counts a subagent under its root session", async (t) => {
@@ -183,7 +193,7 @@ test("reports a missing database", async (t) => {
   t.after(() => store.close());
   const reader = new OpenCodeSpend(join(directory, "opencode.db"));
 
-  assert.deepEqual(await reader.scan(store), { status: "missing", sessions: 0, changed: 0, calls: 0 });
+  assert.deepEqual(await reader.scan(store), { status: "missing", sessions: 0, changed: 0, calls: 0, failed: 0 });
   await reader.refresh(store, "root");
 });
 
@@ -210,7 +220,7 @@ test("reports a locked database and keeps earlier rows", async (t) => {
   await reader.scan(store);
   source.exec("BEGIN EXCLUSIVE");
 
-  assert.deepEqual(await reader.scan(store), { status: "busy", sessions: 0, changed: 0, calls: 0 });
+  assert.deepEqual(await reader.scan(store), { status: "busy", sessions: 0, changed: 0, calls: 0, failed: 0 });
   await reader.refresh(store, "root");
   assert.equal(store.usageAfter(0)[0]?.calls, 1);
   source.exec("ROLLBACK");

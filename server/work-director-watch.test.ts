@@ -49,3 +49,55 @@ for (const { which, skill, plugin } of copies) {
     }
   });
 }
+
+/** Runs watch.py with its limit on commands cut to some seconds, and leaves shorter limits alone. */
+const shortWaits = (seconds: number) => `
+import runpy, subprocess, sys
+real = subprocess.run
+def run(*args, **options):
+    if options.get("timeout", 0) >= 30:
+        options["timeout"] = ${seconds}
+    return real(*args, **options)
+subprocess.run = run
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+`;
+
+/** The watch of running fronts that have tickets, with this tracker command. */
+async function watched(t: TestContext, fronts: string[], seconds: number, queryCommand: (root: string) => string[]) {
+  const root = await mkdtemp(join(tmpdir(), "watch-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const env = { ...process.env, HOME: join(root, "home"), PASEO_HOME: join(root, "paseo"), WORK_DIRECTOR_ROOT: root };
+  const config = join(root, "_notes", "harness", "work-director");
+  await mkdir(config, { recursive: true });
+  await writeFile(join(config, "config.json"), JSON.stringify({ tracker: { queryCommand: queryCommand(root) } }));
+  const [{ skill }] = copies;
+  const python = (...args: string[]) => run("python3", ["-I", "-B", ...args], { env, cwd: root });
+  await python(join(skill, "state.py"), "domain", "web", "wks_1");
+  for (const front of fronts) {
+    await python(join(skill, "state.py"), "add", front, "--goal", "g", "--domain", "web", "--source", "command:test", "--state", "running", "--started-by", "user", "--tickets", front);
+  }
+  return JSON.parse((await python("-c", shortWaits(seconds), join(skill, "watch.py"), "--json")).stdout);
+}
+
+test("bundled: a tracker command that does not finish is an error, not a watch that waits", async (t) => {
+  // It answers, but only after the shortened limit.
+  const [front] = await watched(t, ["f"], 1, () => ["python3", "-c", "import time; time.sleep(4); print('A-1\\topen')"]);
+  assert.equal(front.verdict, "error");
+  // As long as one request of sources.py, so that the verdict arrives before the caller gives up.
+  assert.match(front.facts.error, /did not finish in 30 seconds/);
+});
+
+test("bundled: fronts are read at the same time, so that several that hang cost one limit", async (t) => {
+  // Each command answers only once all three have started.
+  const together = `
+import os, sys, time
+open(os.path.join(sys.argv[1], "started-" + str(os.getpid())), "w").close()
+while len([name for name in os.listdir(sys.argv[1]) if name.startswith("started-")]) < 3:
+    time.sleep(0.05)
+print("A-1\\topen")
+`;
+  const fronts = await watched(t, ["a", "b", "c"], 10, (root) => ["python3", "-c", together, root]);
+  assert.deepEqual(fronts.map(({ front, verdict }: { front: string; verdict: string }) => [front, verdict]),
+    [["a", "no-orchestrator"], ["b", "no-orchestrator"], ["c", "no-orchestrator"]]);
+});

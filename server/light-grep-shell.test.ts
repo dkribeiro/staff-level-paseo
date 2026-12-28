@@ -283,7 +283,7 @@ for (const shell of SHELLS) {
       "grep -q needle docs/a.md", "grep -c needle docs/a.md", "grep -l needle docs/a.md", "grep -L needle docs/a.md", "grep -rnq needle docs",
       "grep --count needle docs/a.md", "grep -n needle code.ts names.txt", "grep -ne needle code.ts", "grep needle code.ts -e x", "cat docs/a.md | grep needle",
       "grep needle < docs/a.md", "git grep -q needle", "git grep -c needle -- docs", "git grep -n needle -- code.ts",
-      ...(hasRg ? ["rg -q needle", "rg -l needle docs", "rg --count needle docs/a.md", "rg -n needle code.ts", "cat docs/a.md | rg needle"] : []),
+      ...(hasRg ? ["rg -q needle", "rg --sort path -l needle docs", "rg --count needle docs/a.md", "rg -n needle code.ts", "cat docs/a.md | rg needle"] : []),
     ]) {
       const { out, count } = starts(command);
       assert.equal(count, 0, command);

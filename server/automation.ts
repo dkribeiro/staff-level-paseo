@@ -10,7 +10,7 @@ import {
 } from "../shared/automation.ts";
 import type { UsageProvider, UsageSnapshot } from "../shared/usage.ts";
 import { outcomeUnknown, refusedWhileRunning, type GuardDaemon, type SwitchTarget } from "./daemon.ts";
-import { deliveryFor, earlyPause, exhaustedReset, planResume } from "./guard-rules.ts";
+import { deliveryFor, earlyPause, exhaustedReset, planResume, recovered } from "./guard-rules.ts";
 import type { GuardState, StateFile, WaitingAgent } from "./guard-state.ts";
 import { handoffText, headroomKnown, parseTarget, refuseHandoff, targetReport } from "./handoff.ts";
 import { isLimitStop, limitResetAt, type TimelineItem } from "./limit-stop.ts";
@@ -486,6 +486,7 @@ export class UsageAutomation {
       // A steered message joins the running turn, so no turn start will announce it.
       phase: delivery === "steer" ? "pausing" : "pause-requested",
       reportId: pause.reportId,
+      windowId: pause.window.id,
       pausedAt: iso(this.now()),
       resumeAfter: pause.resumeAfter,
       retries: 0,
@@ -559,27 +560,24 @@ export class UsageAutomation {
         // Read again: it may have been put back to work meanwhile.
         agent = await this.agentBehind(entry);
       }
-      if (agent && !isBusy(agent) && (due || this.recovered(reports, agent.model))) await this.resume(entry);
+      if (agent && !isBusy(agent) && (due || recovered(reports, entry.windowId, agent.model, this.config, this.now()))) await this.resume(entry);
     }
   }
 
-  /** Puts a due resume off when the usage shows a used-up window that resets later. */
+  /** Puts a due resume off when the usage shows a window that is used up, or would pause the agent at once. */
   private waitsForReset(entry: WaitingAgent, model: string | null, reports: readonly UsageProvider[]): boolean {
     // An old reading is better than nothing for a blind try, but does not outweigh a known reset.
     const usable = resetWasKnown(entry) ? reports.filter(({ status }) => status === "available") : reports;
-    const resumeAfter = exhaustedReset(usable, model, this.now());
-    if (resumeAfter === null || this.waiting.get(entry.agentId) !== entry) return false;
-    this.waiting.set(entry.agentId, { ...entry, resumeAfter, resetKnown: true, retries: 0 });
+    const usedUp = exhaustedReset(usable, model, this.now());
+    // It takes current readings only, and no reset that is past or close, so this wait ends.
+    const pause = earlyPause(reports, model, this.config, this.now());
+    // ISO times, so the later of the two sorts last.
+    const resumeAfter = [usedUp, pause?.resumeAfter].flatMap((time) => time ?? []).sort().at(-1);
+    if (resumeAfter === undefined || this.waiting.get(entry.agentId) !== entry) return false;
+    const cause = pause && entry.reason === "early" ? { reportId: pause.reportId, windowId: pause.window.id } : {};
+    this.waiting.set(entry.agentId, { ...entry, ...cause, resumeAfter, resetKnown: true, retries: 0 });
     this.log(`${entry.agentId} waits for the reset at ${resumeAfter}`);
     return true;
-  }
-
-  private recovered(reports: readonly UsageProvider[], model: string | null): boolean {
-    const now = this.now();
-    return reports.length > 0
-      && reports.every((report) => report.status === "available")
-      && earlyPause(reports, model, this.config, now) === null
-      && exhaustedReset(reports, model, now) === null;
   }
 
   private async resume(entry: WaitingAgent): Promise<void> {

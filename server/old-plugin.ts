@@ -10,7 +10,7 @@ const CLOSING_MS = 5_000;
 const RETRY_MS = 2_000;
 const FIRST_ANSWER_TRIES = 5;
 
-export const OLD_PLUGIN_ON = "Staff Level Paseo waits while the plugin usage-limits, its old version, is on: it leaves your agents alone, except that it still refuses an agent without a model. If it had already started, its usage records, the weekly review and the tools server go on. Turn usage-limits off in Settings → Plugins; its data is then copied here, unless that was done before.";
+export const OLD_PLUGIN_ON = "Staff Level Paseo waits while the plugin usage-limits, its old version, is on: it leaves your agents alone, except that it still refuses an agent without a model, unless you switched that off. If it had already started, its usage records, the weekly review and the tools server go on. Turn usage-limits off in Settings → Plugins; its data is then copied here, unless that was done before.";
 
 interface OldPluginDeps {
   isRunning(): Promise<boolean>;

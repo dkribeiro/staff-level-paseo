@@ -17,6 +17,10 @@ export const featuresSchema = z.object({
   /** Items never proposed for deletion, as "skill:<name>" or "tool:<name>". */
   keep: z.array(z.string()),
   superpowers: z.enum(["ask", "declined", "installed"]),
+  /** Whether a new agent without a model is refused. */
+  requireModel: z.boolean().default(true),
+  /** Whether the plugin copies its missing skills by itself, and asks about copies that differ. */
+  copySkills: z.boolean().default(true),
   /** When no setup question was open any more. Until then each start of the plugin sends the setup notice. */
   setupCompletedAt: z.string().nullable().default(null),
   /** The setup questions, by id, that the user answered or skipped where no other choice here shows it. */
@@ -34,6 +38,8 @@ export function defaultFeatures(installedAt: string): Features {
     review: { enabled: true, lastRunAt: null },
     keep: [],
     superpowers: "ask",
+    requireModel: true,
+    copySkills: true,
     setupCompletedAt: null,
     settledQuestions: [],
     installedAt,
@@ -106,6 +112,31 @@ export const scheduleWithoutModelSchema = z.object({
   command: z.string(),
 });
 
+/** What a button by the setup chat does: only the developer can press it. */
+export const setupChangeSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("skill"),
+    name: z.string(),
+    folder: z.string(),
+    /** What was there when the agent asked. */
+    was: skillStatusSchema.shape.state,
+  }),
+  z.object({ kind: z.literal("superpowers"), provider: z.string(), command: z.string() }),
+]);
+
+/** The names of the buttons, which the setup agent also tells the developer. */
+export const CHANGE_LABELS: Record<SetupChange["kind"], string> = {
+  skill: "Replace the skill",
+  superpowers: "Install superpowers",
+};
+
+/** A change that the setup agent asked for. */
+export const setupRequestSchema = z.object({
+  id: z.string(),
+  state: z.enum(["asked", "running"]),
+  change: setupChangeSchema,
+});
+
 /** The agent that asks the setup questions in a chat: the one at work, else the last one. */
 export const setupAgentSchema = z.object({
   agentId: z.string(),
@@ -114,6 +145,8 @@ export const setupAgentSchema = z.object({
   message: z.string().nullable(),
   /** Grows with each choice the agent saves, so that the form knows when to read again. */
   saves: z.number(),
+  /** What waits for a button of the developer's. */
+  requests: z.array(setupRequestSchema),
 });
 
 export const setupSnapshotSchema = z.object({
@@ -143,6 +176,9 @@ export const featuresChangeSchema = z.object({
   lightGrep: featuresSchema.shape.lightGrep,
   review: featuresSchema.shape.review.pick({ enabled: true }),
   superpowers: featuresSchema.shape.superpowers,
+  // Without the default: a change that leaves these out must not switch them on.
+  requireModel: z.boolean(),
+  copySkills: z.boolean(),
 }).partial();
 
 export const reviewSnapshotSchema = z.object({
@@ -208,6 +244,13 @@ export const endSetupAgentRpc = defineRpc({
   output: setupAgentSchema.nullable(),
 });
 
+/** The developer's press of a button by the setup chat. Rejects when the change was not made. */
+export const answerSetupRequestRpc = defineRpc({
+  name: "staff-level-paseo.setup.agent.answer",
+  input: z.object({ id: z.string(), yes: z.boolean() }),
+  output: setupAgentSchema.nullable(),
+});
+
 export const installSkillRpc = defineRpc({
   name: "staff-level-paseo.skills.install",
   input: z.object({ name: z.string(), folder: z.string(), replace: z.boolean() }),
@@ -267,6 +310,15 @@ export type FirstLinesStatus = z.output<typeof firstLinesSchema>;
 export type Proposal = z.output<typeof proposalSchema>;
 export type ProposalAnswer = z.output<typeof answerProposalRpc.input>["answer"];
 export type ScheduleWithoutModel = z.output<typeof scheduleWithoutModelSchema>;
+export type SetupChange = z.output<typeof setupChangeSchema>;
+export type SetupRequest = z.output<typeof setupRequestSchema>;
 export type SetupAgentStatus = z.output<typeof setupAgentSchema>;
 export type SetupSnapshot = z.output<typeof setupSnapshotSchema>;
 export type ReviewSnapshot = z.output<typeof reviewSnapshotSchema>;
+
+/** `text`, a path or a sentence with paths, with the home folder written as ~. */
+export function homePath(text: string, home: string): string {
+  if (!home) return text;
+  const literal = home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp(`${literal}(?=[\\\\/\\s]|$)`, "g"), "~");
+}

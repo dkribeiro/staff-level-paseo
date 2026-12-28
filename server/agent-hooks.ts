@@ -22,7 +22,11 @@ export interface LightGrepHook {
 
 interface HookDeps {
   automation: Pick<UsageAutomation, "start" | "liteConfig" | "pacingEnabled">;
-  features: { read(): Promise<Pick<Features, "lightGrep">> };
+  features: {
+    read(): Promise<Pick<Features, "lightGrep">>;
+    /** Asked also while the plugin is not active. */
+    requiresModel(): Promise<boolean>;
+  };
   tools: readonly UsageTool[];
   mcp: Pick<UsageMcpServer, "config">;
   lightGrep: LightGrepHook | null;
@@ -146,7 +150,7 @@ export function agentHooks({ automation, features, tools, mcp, lightGrep, active
       listModels: (provider: string, options: { cwd: string }) => Promise<ModelList>,
     ): Promise<CreateRequest | undefined> {
       const { provider, cwd } = request.config;
-      await requireModel(request, () => listModels(provider, { cwd }));
+      await requireModel(request, () => listModels(provider, { cwd }), () => features.requiresModel());
       return onFault("agent.create.before left the agent unchanged", undefined, async () => {
         if (!(await active())) return undefined;
         // The lite settings come from the saved state.

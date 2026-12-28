@@ -476,3 +476,46 @@ test("before a helper is chosen, the screen gets what the plugin's own agents co
   assert.deepEqual(helperSupport, []);
   assert.match(problems.join(), /providers[^]*offline/);
 });
+
+test("the setup is complete only when the skills were checked and nothing is wrong with them", async (t) => {
+  const finish = async (problem: () => Promise<string | null>) => {
+    const { open, features } = await setup(t, { ...quiet, skills: { ...quiet.skills!, problem } });
+    await features.update((saved) => ({ ...saved, helper, settledQuestions: ["review", "light-grep"] }));
+    const { features: after, problems } = await open().read();
+    return { completed: after.setupCompletedAt !== null, problems: problems.join() };
+  };
+  assert.deepEqual(await finish(async () => null), { completed: true, problems: "" });
+  assert.deepEqual(await finish(async () => "the record of the skills is damaged"), { completed: false, problems: "the record of the skills is damaged" });
+  const failed = await finish(async () => { throw new Error("no access"); });
+  assert.equal(failed.completed, false);
+  assert.match(failed.problems, /skills could not be checked: no access/);
+});
+
+test("with the copying of skills off, the start copies none and the setup asks nothing about them", async (t) => {
+  const { copied, skills } = disk([skill("a", "missing"), skill("b", "foreign")]);
+  const { open, features } = await setup(t, { ...quiet, skills: { ...skills, problem: async () => "damaged" } });
+  await features.update((saved) => ({ ...saved, copySkills: false, helper, settledQuestions: ["review", "light-grep"] }));
+  const started = open();
+  await started.start();
+  assert.deepEqual(copied, []);
+  const snapshot = await started.read();
+  assert.deepEqual([snapshot.open, snapshot.skills.length], [[], 2]);
+  assert.ok(snapshot.features.setupCompletedAt, "what is wrong with the skills holds nothing up");
+  assert.equal((await started.installSkill({ name: "b", folder: "/skills", replace: true })).state, "installed", "by hand it still works");
+  await started.save({ copySkills: true });
+  await open().start();
+  assert.deepEqual(copied, ["/skills/b", "/skills/a"]);
+});
+
+test("with the model rule off, no schedule is read or asked about", async (t) => {
+  let reads = 0;
+  const { open } = await setup(t, {
+    ...quiet, schedules: { newAgentSchedules: async () => { reads += 1; return [nightly] as never; }, setScheduleModel: async () => {} },
+  });
+  const started = open();
+  await started.save({ requireModel: false });
+  const { schedules, open: left } = await started.read();
+  assert.deepEqual([reads, schedules, left.map(({ id }) => id)], [0, [], ["helper", "light-grep"]]);
+  await started.save({ requireModel: true });
+  assert.ok((await openIds(started)).includes("schedule:s1"));
+});

@@ -16,6 +16,8 @@ export interface WindowRoom {
   forecastPctAtReset: number | null;
   minutesToReset: number;
   fronts: number | null;
+  /** The window resets so soon that the numbers are those of the one after it. */
+  nextWindow: boolean;
 }
 
 export interface AccountRoom {
@@ -53,6 +55,7 @@ function windowRoom(window: UsageWindow, spentSinceStart: number, burn: number, 
     forecastPctAtReset: forecast === null ? null : Math.round(forecast),
     minutesToReset: fresh ? duration : minutes,
     fronts: forecast === null || !frontPct ? null : Math.max(0, Math.floor((100 - forecast) / frontPct)),
+    nextWindow: fresh,
   };
 }
 
@@ -95,9 +98,12 @@ export function spareText(spare: SpareCapacity): string {
     : `One front costs about $${spare.front.usdPerFront?.toFixed(2)} in total, at $${spare.front.usdPerHour.toFixed(2)} per active hour (medians of ${spare.front.fronts} agent trees, last 14 days).`;
   const lines = spare.accounts.map((account) => {
     const room = account.fronts === null ? "room unknown" : `room for ${account.fronts} more front${account.fronts === 1 ? "" : "s"}`;
-    const windows = account.windows.map((window) => window.forecastPctAtReset === null
-      ? `${window.window} ${window.usedPct}% used, calibrating (under ${MIN_CALIBRATION_PCT}% used or no usage recorded)`
-      : `${window.window} ${window.usedPct}% used, burn $${window.burnUsdPerHour.toFixed(2)}/h, 1% ≈ $${window.usdPerPct?.toFixed(2)}, ${window.forecastPctAtReset}% at reset in ${duration(window.minutesToReset)}, ${window.fronts ?? "?"} fronts`);
+    const windows = account.windows.map((window) => {
+      const name = window.nextWindow ? `${window.window}, counted from the next window as this one resets within 15 minutes:` : window.window;
+      return window.forecastPctAtReset === null
+        ? `${name} ${window.usedPct}% used, calibrating (under ${MIN_CALIBRATION_PCT}% used or no usage recorded)`
+        : `${name} ${window.usedPct}% used, burn $${window.burnUsdPerHour.toFixed(2)}/h, 1% ≈ $${window.usdPerPct?.toFixed(2)}, ${window.forecastPctAtReset}% at reset in ${duration(window.minutesToReset)}, ${window.fronts ?? "?"} fronts`;
+    });
     return [`${account.account}: ${room}.`, ...(windows.length > 0 ? [`${windows.join("; ")}.`] : [])].join(" ");
   });
   return [

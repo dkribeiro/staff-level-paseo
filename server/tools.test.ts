@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -270,10 +270,14 @@ test("get_provider_usage keeps both logins of one source, and answers when usedB
   assert.ok(!("usedBy" in providers[0]));
 });
 
-async function server(t: TestContext, { pacing = true, auth = { token: TOKEN } }: { pacing?: boolean; auth?: { token?: string; tokenPath?: string } } = {}) {
+interface ServerSetup { pacing?: boolean; auth?: { token?: string; tokenPath?: string; jobSecret?: string } }
+
+async function server(t: TestContext, { pacing = true, auth = { token: TOKEN, jobSecret: "made up" } }: ServerSetup = {}) {
   const { tools } = setup({ pacing });
   const grep = { ...tools[0], name: "light_grep", group: "light-grep" };
-  const mcp = new UsageMcpServer([...tools, grep], () => pacing, { port: 0, lightGrep: "read first lines first", ...auth });
+  const review = { ...tools[0], name: "propose", group: "review" };
+  const setUp = { ...tools[0], name: "save", group: "setup" };
+  const mcp = new UsageMcpServer([...tools, grep, review, setUp], () => pacing, { port: 0, lightGrep: "read first lines first", ...auth });
   await mcp.start();
   t.after(() => mcp.stop());
   const address = mcp.address();
@@ -361,6 +365,56 @@ test("the HTTP server lists a group's tools to that group, and none when Paseo d
   assert.equal(refused.body.result.content[0].text, "This tool is not offered to this agent.");
 });
 
+const OTHER = "99999999-2222-3333-4444-555555555555";
+const JOB = { lite: true, groups: ["review"], general: false, parts: { tools: true, instructions: false } };
+const queryOf = (mcp: UsageMcpServer, agentId = AGENT) => new URL(mcp.config(agentId, JOB).url).searchParams;
+
+test("the tools of the plugin's own agents are only at the address that their agent got", async (t) => {
+  const { mcp, call } = await server(t);
+  const listed = async (query: URLSearchParams) => names((await call("tools/list", {}, { query: String(query) })).body.result.tools);
+  const run = async (query: URLSearchParams) => (
+    (await call("tools/call", { name: "propose", arguments: {} }, { query: String(query) })).body.result.content[0].text
+  );
+  const changed = (change: (query: URLSearchParams) => void) => {
+    const query = queryOf(mcp);
+    change(query);
+    return query;
+  };
+  assert.deepEqual(await listed(queryOf(mcp)), ["propose"]);
+  assert.doesNotMatch(await run(queryOf(mcp)), /not offered/);
+  for (const [what, query] of [
+    ["no key", changed((query) => query.delete("key"))],
+    ["a made up key", changed((query) => query.set("key", "0".repeat(64)))],
+    ["a key that is no key", changed((query) => query.set("key", "é".repeat(64)))],
+    ["the token as the key", changed((query) => query.set("key", TOKEN))],
+    ["another agent", changed((query) => query.set("agent", OTHER))],
+    ["no agent", changed((query) => query.delete("agent"))],
+    ["another job", changed((query) => query.set("group", "setup"))],
+  ] as const) {
+    assert.deepEqual(await listed(query), [], what);
+    assert.match(await run(query), /not offered/, what);
+  }
+});
+
+test("a normal agent that names a job in its address keeps its own tools and gets no more", async (t) => {
+  const { call } = await server(t);
+  const { tools } = (await call("tools/list", {}, { query: `agent=${AGENT}&text=1&group=review&group=light-grep` })).body.result;
+  assert.deepEqual(names(tools), [...ALL, "light_grep"]);
+});
+
+test("the address of an own agent still works after a reload of the plugin, and in no other installation", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "mcp-secret-"));
+  t.after(() => rm(directory, { recursive: true }));
+  const auth = { token: TOKEN, tokenPath: join(directory, "mcp-token") };
+  const before = await server(t, { auth });
+  const query = String(queryOf(before.mcp));
+  const listed = async ({ call }: typeof before) => names((await call("tools/list", {}, { query })).body.result.tools);
+  assert.deepEqual(await listed(before), ["propose"]);
+  assert.deepEqual(await listed(await server(t, { auth })), ["propose"]);
+  assert.deepEqual(await listed(await server(t)), []);
+  assert.equal((await stat(join(directory, "mcp-job-secret"))).mode & 0o777, 0o600);
+});
+
 test("HTTP calls run the tool for the agent in the URL, and report invalid input as a tool error", async (t) => {
   const { call } = await server(t);
   const ran = await call("tools/call", { name: "get_pace_signals", arguments: { detail: true } });
@@ -389,12 +443,12 @@ test("the server config points at loopback with the token, and both port variabl
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   }));
-  const session = { lite: true, groups: ["light-grep", "review"], general: true, parts: { tools: true, instructions: false } };
+  const session = { lite: true, groups: ["light-grep"], general: true, parts: { tools: true, instructions: false } };
   process.env.PASEO_USAGE_LIMITS_MCP_PORT = "4321";
   delete process.env.PASEO_STAFF_LEVEL_PASEO_MCP_PORT;
   assert.deepEqual(new UsageMcpServer([], () => true, { token: TOKEN }).config(AGENT, session), {
     type: "http",
-    url: `http://127.0.0.1:4321/mcp?agent=${AGENT}&lite=1&group=light-grep&group=review&text=0`,
+    url: `http://127.0.0.1:4321/mcp?agent=${AGENT}&lite=1&group=light-grep&text=0`,
     headers: { Authorization: `Bearer ${TOKEN}` },
   });
   process.env.PASEO_STAFF_LEVEL_PASEO_MCP_PORT = "4322";

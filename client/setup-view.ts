@@ -1,6 +1,20 @@
 // What the setup screen says and which buttons it shows, decided from the server's data.
 import { accountName } from "../shared/provider-name.ts";
-import type { Features, FirstLinesStatus, Helper, HelperSupport, ScheduleWithoutModel, SetupAgentStatus, SkillStatus, SuperpowersStatus } from "../shared/features.ts";
+import {
+  CHANGE_LABELS,
+  homePath,
+  type Features,
+  type FirstLinesStatus,
+  type Helper,
+  type HelperSupport,
+  type ScheduleWithoutModel,
+  type SetupAgentStatus,
+  type SetupRequest,
+  type SkillStatus,
+  type SuperpowersStatus,
+} from "../shared/features.ts";
+
+export { homePath };
 import { weeklyDue } from "./review-view.ts";
 
 /** The server's own sentence, without what Paseo wraps around a rejected request. */
@@ -72,11 +86,72 @@ export function skillView(state: SkillStatus["state"]) {
   return SKILL_VIEWS[state];
 }
 
-/** `text`, a path or a sentence with paths, with the home folder written as ~. */
-export function homePath(text: string, home: string): string {
-  if (!home) return text;
-  const literal = home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return text.replace(new RegExp(`${literal}(?=[\\\\/\\s]|$)`, "g"), "~");
+export const REQUESTS_TITLE = "The setup agent asks for your yes";
+
+export interface RequestView {
+  title: string;
+  /** What will happen. */
+  text: string;
+  /** The command that will run, where there is one. */
+  command: string | null;
+  yes: string;
+  /** For a screen reader: which thing the button acts on. */
+  yesLabel: string;
+  /** Null while the change is being made. */
+  no: string | null;
+  noLabel: string;
+}
+
+const SKILL_WAS: Partial<Record<SkillStatus["state"], string>> = {
+  outdated: "The copy there is an older version from this plugin.",
+  changed: "You changed the copy there.",
+  foreign: "The copy there is not from this plugin.",
+};
+
+/** A change that the setup agent asked for, in words for the developer. */
+export function requestView({ state, change }: SetupRequest, home: string, nameOf: (provider: string) => string): RequestView {
+  const running = state === "running";
+  const label = CHANGE_LABELS[change.kind];
+  if (change.kind === "superpowers") {
+    const thing = `superpowers for ${nameOf(change.provider)}`;
+    return {
+      title: `Install ${thing}?`,
+      text: "A free, separate set of skills from github.com/obra/superpowers. This command runs on the host:",
+      command: change.command,
+      yes: running ? "Installing…" : label,
+      yesLabel: running ? `Installing ${thing}` : `Install ${thing}`,
+      no: running ? null : "Do not install",
+      noLabel: `Do not install ${thing}`,
+    };
+  }
+  const { name, was } = change;
+  const folder = homePath(change.folder, home);
+  const thing = `the skill ${name} in ${folder}`;
+  return {
+    title: `Replace the skill ${name}?`,
+    text: [`Folder: ${folder}.`, SKILL_WAS[was], "The plugin's version takes its place. The old copy is backed up first."].filter(Boolean).join(" "),
+    command: null,
+    yes: running ? "Replacing…" : label,
+    yesLabel: running ? `Replacing ${thing}` : `Replace ${thing}`,
+    no: running ? null : "Do not replace",
+    noLabel: `Do not replace ${thing}`,
+  };
+}
+
+/** Whether the buttons of a request work now. The server makes one install at a time. */
+export function canAnswer({ state, change }: SetupRequest, requests: readonly SetupRequest[]): boolean {
+  if (state === "running") return false;
+  return change.kind !== "superpowers" || !requests.some((entry) => entry.state === "running" && entry.change.kind === "superpowers");
+}
+
+/** The one request that shows over the chat: the first that can be answered, else the one being made. */
+export function requestOnTop(requests: readonly SetupRequest[]): SetupRequest | null {
+  return requests.find((entry) => canAnswer(entry, requests)) ?? requests.find(({ state }) => state === "running") ?? null;
+}
+
+/** Over the chat, with how many requests there are. The one that shows is always the first. */
+export function requestsTitle(count: number): string {
+  return count > 1 ? `${REQUESTS_TITLE}: 1 of ${count}` : REQUESTS_TITLE;
 }
 
 /** The end of a path, which is the part that tells two paths apart. */
@@ -106,7 +181,7 @@ function skillRow(key: string, folders: SkillStatus[], place: (text: string) => 
 }
 
 /** One row for each skill, or one for each folder of a skill whose folders differ. */
-export function skillRows(skills: readonly SkillStatus[]): SkillRow[] {
+export function skillRows(skills: readonly SkillStatus[], home: string): SkillRow[] {
   return [...new Set(skills.map(({ name }) => name))].sort().flatMap((name) => {
     const folders = skills.filter((skill) => skill.name === name).sort((a, b) => a.folder.localeCompare(b.folder));
     const [first] = folders;
@@ -114,7 +189,7 @@ export function skillRows(skills: readonly SkillStatus[]): SkillRow[] {
       return [skillRow(name, folders, (text) => (folders.length > 1 ? `${text} in both folders` : text))];
     }
     return folders.map((skill) => (
-      skillRow(`${name} ${skill.folder}`, [skill], (text) => `${shortPath(skill.folder, 2)}: ${text}`)
+      skillRow(`${name} ${skill.folder}`, [skill], (text) => `${homePath(skill.folder, home)}: ${text}`)
     ));
   });
 }
@@ -273,6 +348,19 @@ export function modelNote(
   return due > now
     ? `${starts} The first run is due ${date(new Date(due).toISOString())}.`
     : `${starts} A week has passed since you installed, so the first run is within the hour.`;
+}
+
+/** The hints of the two switches: what is on, or what off means. */
+export function modelRuleHint(on: boolean): string {
+  return on
+    ? "An agent that is created without a model is refused, with a message that asks for one. This goes for agents of other agents and of schedules too."
+    : "Off. An agent without a model is created as Paseo does without this plugin, and the setup asks nothing about schedules without a model.";
+}
+
+export function copySkillsHint(on: boolean): string {
+  return on
+    ? "The plugin copies the skills that are missing at its first start, and asks about a copy that differs from its own."
+    : "Off. The plugin copies no skill by itself and asks nothing about them. Copies that are there stay, and you can still install one below.";
 }
 
 export function dateLabel(value: string): string {

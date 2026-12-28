@@ -70,6 +70,12 @@ test("a question lists the only answers that count", () => {
   });
 });
 
+test("a skill question names its folder with ~, because the agent repeats the title, and keeps the full path in its id", () => {
+  const skills = [{ ...skill("foreign"), folder: "/home/ana/.claude/skills" }];
+  const { id, title } = questionsFor(facts(chosen, { skills }), [], "/home/ana").at(-1)!;
+  assert.deepEqual([id, title], ["skill:/home/ana/.claude/skills/orchestrate", "Skill orchestrate in ~/.claude/skills"]);
+});
+
 test("the model question lists the models of the providers", () => {
   const providers = [{ provider: "p", label: "P", models: [{ id: "m", label: "M" }, { id: "a/b", label: "AB" }] }, { provider: "q", label: "Q", models: null }];
   assert.deepEqual(questionsFor(facts(), providers)[0]?.answers, ["p/m", "p/a/b"]);
