@@ -1,12 +1,12 @@
 {
   "name": "staff-level-paseo",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "staff-level-paseo",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "dependencies": {
         "@getpaseo/client": "0.22.4"
       },

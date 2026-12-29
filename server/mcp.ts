@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { dataDir } from "./data-dir.ts";
 import { sessionInstructions } from "./rules.ts";
@@ -14,6 +15,32 @@ const protocolVersions = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "202
 const defaultProtocolVersion = "2025-03-26";
 const maxRequestBytes = 64 * 1024;
 const LISTEN_RETRY_MS = 5_000;
+const DEFAULT_PORT = 16769;
+const MAX_PORT = 65_535;
+/** The old name still works. */
+const PORT_VARIABLES = ["PASEO_STAFF_LEVEL_PASEO_MCP_PORT", "PASEO_USAGE_LIMITS_MCP_PORT"];
+/** How long an earlier process of this plugin may still hold its port, before another port is taken. */
+const TAKEN_WAIT_MS = 5_000;
+const TAKEN_POLL_MS = 100;
+
+const portNoteSchema = z.object({ port: z.int().min(1).max(MAX_PORT), paseo: z.int() });
+
+function isTaken(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "EADDRINUSE";
+}
+
+/** The port the user set, or null. A value that is no port counts as not set, and the log says so. */
+function portFromEnvironment(): number | null {
+  for (const name of PORT_VARIABLES) {
+    const value = process.env[name];
+    const text = value?.trim();
+    if (!text) continue;
+    const port = Number(text);
+    if (/^\d+$/.test(text) && port >= 1 && port <= MAX_PORT) return port;
+    console.error(`[staff-level-paseo] ${name}=${JSON.stringify(value)} is not a whole number from 1 to ${MAX_PORT}, so it counts as not set`);
+  }
+  return null;
+}
 
 function argumentsOf(params: object | null): Record<string, unknown> {
   const value = params && "arguments" in params ? (params as { arguments?: unknown }).arguments : undefined;
@@ -87,7 +114,13 @@ export interface ServedSession {
 }
 
 interface ServerOptions {
+  /** A port the user chose. The server takes this one or none. */
   port?: number;
+  /** The port without a choice. When it is taken, the server moves to a free one. */
+  defaultPort?: number;
+  takenWaitMs?: number;
+  /** The process of the Paseo that runs the plugin. It stays the same while the plugin reloads. */
+  paseo?: number;
   token?: string;
   tokenPath?: string;
   /** What signs the addresses of the plugin's own agents. */
@@ -128,7 +161,10 @@ export class UsageMcpServer {
   private readonly tools: readonly UsageTool[];
   private readonly pacingEnabled: () => boolean;
   private readonly lightGrep: string | null;
-  private readonly port: number;
+  private readonly chosenPort: number | null;
+  private readonly defaultPort: number;
+  private readonly takenWaitMs: number;
+  private readonly paseo: number;
   private readonly tokenPath: string;
   private token: string | null;
   private jobSecret: string | null;
@@ -146,9 +182,11 @@ export class UsageMcpServer {
     this.tools = tools;
     this.pacingEnabled = pacingEnabled;
     this.lightGrep = options.lightGrep ?? null;
-    // The old name still works. The port and the token stay the same: agents saved under it use them.
-    const port = process.env.PASEO_STAFF_LEVEL_PASEO_MCP_PORT ?? process.env.PASEO_USAGE_LIMITS_MCP_PORT;
-    this.port = options.port ?? Number(port ?? "16769");
+    this.chosenPort = options.port ?? portFromEnvironment();
+    // The default port and the token stay the same: agents saved by older versions use them.
+    this.defaultPort = options.defaultPort ?? DEFAULT_PORT;
+    this.takenWaitMs = options.takenWaitMs ?? TAKEN_WAIT_MS;
+    this.paseo = options.paseo ?? process.ppid;
     this.tokenPath = options.tokenPath ?? join(dataDir(), "mcp-token");
     this.token = options.token ?? null;
     this.jobSecret = options.jobSecret ?? null;
@@ -186,7 +224,7 @@ export class UsageMcpServer {
     for (const group of session.groups) if (!OPEN_GROUPS.has(group)) query.append("key", this.jobKey(agentId, group));
     return {
       type: "http",
-      url: `http://127.0.0.1:${this.port}/mcp?${query}`,
+      url: `http://127.0.0.1:${this.address()?.port ?? this.chosenPort ?? this.defaultPort}/mcp?${query}`,
       headers: { Authorization: this.bearer() },
     };
   }
@@ -201,20 +239,24 @@ export class UsageMcpServer {
     return this.listenError === null ? null : `The tools server for older agents is down: ${this.listenError}`;
   }
 
-  /** Never rejects: a taken port, as for a moment during a reload, is tried again until it is free. */
+  /**
+   * Never rejects. Once it resolves, the server's address is settled, or it cannot start and says why.
+   * A chosen port that is taken is tried again until it is free.
+   */
   start(): Promise<void> {
     if (this.stopped) return Promise.resolve();
-    this.starting ??= this.listen().then(
+    this.starting ??= this.open().then(
       () => {
         this.listenError = null;
         this.endRetries();
       },
       (error: unknown) => {
+        if (this.stopped) return;
         const message = error instanceof Error ? error.message : String(error);
         if (message !== this.listenError) console.error(`[staff-level-paseo] the tools server cannot start: ${message}`);
         this.listenError = message;
         this.starting = null;
-        if (!this.stopped) this.retryTimer ??= setInterval(() => void this.start(), LISTEN_RETRY_MS);
+        this.retryTimer ??= setInterval(() => void this.start(), LISTEN_RETRY_MS);
       },
     );
     return this.starting;
@@ -238,7 +280,73 @@ export class UsageMcpServer {
     this.retryTimer = null;
   }
 
-  private listen(): Promise<void> {
+  private async open(): Promise<void> {
+    if (this.chosenPort !== null) return this.listen(this.chosenPort);
+    const wanted = this.portBeforeReload() ?? this.defaultPort;
+    try {
+      await this.listenOnceFree(wanted);
+    } catch (error) {
+      if (!isTaken(error) || this.stopped) throw error;
+      // Something else keeps it, as a second Paseo on this computer does.
+      await this.listenElsewhere(wanted);
+      console.log(`[staff-level-paseo] port ${wanted} is taken, so the tools server listens on ${this.address()?.port}`);
+    }
+    this.notePort();
+  }
+
+  /** The default port if that is another one, since agents saved by older versions have it; else a free one. */
+  private async listenElsewhere(taken: number): Promise<void> {
+    if (taken !== this.defaultPort) {
+      try {
+        return await this.listen(this.defaultPort);
+      } catch (error) {
+        if (!isTaken(error)) throw error;
+      }
+    }
+    await this.listen(0);
+  }
+
+  private async listenOnceFree(port: number): Promise<void> {
+    const deadline = Date.now() + this.takenWaitMs;
+    for (;;) {
+      try {
+        return await this.listen(port);
+      } catch (error) {
+        if (!isTaken(error) || Date.now() >= deadline) throw error;
+        await delay(TAKEN_POLL_MS);
+        if (this.stopped) throw error;
+      }
+    }
+  }
+
+  private portNotePath(): string {
+    return join(dirname(this.tokenPath), "mcp-port");
+  }
+
+  /**
+   * The port before a reload of the plugin. Sessions that stayed open have it in their address. After a
+   * restart of Paseo every session opens again, so then the default port is the better one.
+   */
+  private portBeforeReload(): number | null {
+    try {
+      const note = portNoteSchema.parse(JSON.parse(readFileSync(this.portNotePath(), "utf8")));
+      return note.paseo === this.paseo ? note.port : null;
+    } catch {
+      // Without a note that can be read, the default port is the right one.
+      return null;
+    }
+  }
+
+  private notePort(): void {
+    try {
+      mkdirSync(dirname(this.portNotePath()), { recursive: true });
+      writeFileSync(this.portNotePath(), JSON.stringify({ port: this.address()?.port, paseo: this.paseo }));
+    } catch (error) {
+      console.error(`[staff-level-paseo] cannot note the tools server's port: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private listen(port: number): Promise<void> {
     return new Promise((resolve, reject) => {
       const server = createServer((request, response) => {
         void this.handle(request, response).catch((error: unknown) => {
@@ -250,7 +358,7 @@ export class UsageMcpServer {
         });
       });
       server.once("error", reject);
-      server.listen(this.port, "127.0.0.1", () => {
+      server.listen(port, "127.0.0.1", () => {
         server.off("error", reject);
         this.server = server;
         resolve();

@@ -28,7 +28,7 @@ interface HookDeps {
     requiresModel(): Promise<boolean>;
   };
   tools: readonly UsageTool[];
-  mcp: Pick<UsageMcpServer, "config">;
+  mcp: Pick<UsageMcpServer, "config" | "start">;
   lightGrep: LightGrepHook | null;
   /** False while the plugin must leave agents alone: before its data is there, or while its old version runs. */
   active(): Promise<boolean>;
@@ -134,12 +134,18 @@ export function agentHooks({ automation, features, tools, mcp, lightGrep, active
     ));
     const grep = wanted && launch ? lightGrep : null;
     const groups = [...(grep ? [LIGHT_GREP_GROUP] : []), ...(job === null ? [] : [job])];
-    const opened = openWith(
-      request,
-      toolsFor(tools, { lite, pacing, groups, general }),
-      sessionInstructions({ lite: single, pacing, lightGrep: grep?.instructions ?? null }),
-      (parts) => mcp.config(agentId, { lite: single, groups, general, parts }),
-    );
+    const sessionTools = toolsFor(tools, { lite, pacing, groups, general });
+    const instructions = sessionInstructions({ lite: single, pacing, lightGrep: grep?.instructions ?? null });
+    const withSession = () => openWith(request, sessionTools, instructions, (parts) => (
+      mcp.config(agentId, { lite: single, groups, general, parts })
+    ));
+    let opened = withSession();
+    // openWith replaces the servers only when the session gets the server's address. The session
+    // keeps that address, so the server must have its port first.
+    if (opened.mcpServers !== request.mcpServers) {
+      await mcp.start();
+      opened = withSession();
+    }
     return launch ? withLaunch(opened, launch) : opened;
   }
 

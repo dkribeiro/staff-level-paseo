@@ -1,12 +1,20 @@
 {
   "id": "staff-level-paseo",
   "name": "Staff Level Paseo",
-  "description": "Gives every agent staff-level working rules, records what agents do and what it would cost, and guards your usage limits.",
+  "description": "Makes your agents work like scientists: test ideas, show evidence for claims, and get reviewed by another model.",
   "icon": "assets/icon.png",
   "media": [
+    "assets/screenshot-evidence.png",
+    "assets/screenshot-weekly-review.png",
     "assets/screenshot-usage.png",
     "assets/screenshot-setup.png"
   ],
+  "translations": {
+    "zh-CN": {
+      "name": "Staff Level Paseo",
+      "description": "让你的 Agent 像科学家一样工作：验证想法，为结论给出证据，并接受另一个模型的审查。"
+    }
+  },
   "requirements": {
     "paseo": ">=0.22.4"
   },

@@ -1,7 +1,7 @@
 {
   "name": "staff-level-paseo",
-  "version": "1.0.0",
-  "description": "Gives every agent staff-level working rules, records what agents do and what it would cost, and guards your usage limits.",
+  "version": "1.1.0",
+  "description": "Makes your agents work like scientists: test ideas, show evidence for claims, and get reviewed by another model.",
   "license": "MIT",
   "repository": {
     "type": "git",

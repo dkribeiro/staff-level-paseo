@@ -28,12 +28,15 @@ interface Setup {
   active?: boolean;
   bypassLite?: boolean;
   modelRule?: () => boolean;
+  /** Where the tools server ends up once it has started. */
+  serverPort?: () => Promise<number>;
   models?: () => Promise<{ models?: unknown[]; error?: string | null }>;
 }
 
 function setup(t: TestContext, {
   pacing = true, start = async () => {}, tokenReadable = true, lightGrep = grepping, active = true, bypassLite = false,
   modelRule = () => true,
+  serverPort,
   readFeatures = async () => ({ lightGrep: { enabled: false, folders: [] } }),
   models = async () => ({ models: [{ id: "one" }], error: null }),
 }: Setup = {}) {
@@ -52,6 +55,7 @@ function setup(t: TestContext, {
     spend: { agentPace: unused, frontRate: unused, costByAccount: unused },
     signals: { read: unused },
   });
+  let port: number | null = null;
   const hooks = agentHooks({
     automation: {
       start: async () => { await start(); loaded = true; },
@@ -60,9 +64,10 @@ function setup(t: TestContext, {
     },
     tools: [...tools, grouped(tools[0], "light_grep", "light-grep"), grouped(tools[0], "propose", "review")],
     mcp: {
+      start: async () => { port = await serverPort?.() ?? null; },
       config: (agentId, { lite, groups, general, parts }) => {
         if (!tokenReadable) throw new Error("token unreadable");
-        return { type: "http", url: `http://mcp/${[agentId, lite, ...groups].join("/")}${general ? "" : "?general=0"}${parts.instructions ? "#text" : ""}`, headers: { Authorization: "Bearer x" } };
+        return { type: "http", url: `http://mcp${port === null ? "" : `:${port}`}/${[agentId, lite, ...groups].join("/")}${general ? "" : "?general=0"}${parts.instructions ? "#text" : ""}`, headers: { Authorization: "Bearer x" } };
       },
     },
     features: { read: readFeatures, requiresModel: async () => modelRule() },
@@ -332,6 +337,24 @@ test("without added instructions, an agent from before the plugin gets the rules
   assert.equal((opened?.mcpServers.staff_level_paseo as { url: string }).url, `http://mcp/${AGENT}/false?general=0#text`);
   const neither = await hooks.open(openRequest({}, true, { capabilities: { ...capabilities, mcpServers: false } }));
   assert.deepEqual([neither?.mcpServers, neither?.appendSystemPrompt], [{}, undefined]);
+});
+
+test("a session gets the server's address only after the server has its port", async (t) => {
+  const { hooks } = setup(t, { serverPort: async () => 4321 });
+  const capabilities = { tools: false, disabledTools: [], appendSystemPrompt: true, mcpServers: true };
+  const opened = await hooks.open(openRequest(MARK, false, { capabilities }));
+  assert.equal((opened?.mcpServers.staff_level_paseo as { url: string }).url, `http://mcp:4321/${AGENT}/false`);
+});
+
+test("a session that gets no address from the server does not wait for it", async (t) => {
+  let waits = 0;
+  const { hooks } = setup(t, { serverPort: async () => { waits += 1; return 4321; } });
+  const direct = { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: true };
+  await hooks.open(openRequest(MARK, true, { capabilities: direct }));
+  // Without tools of its own to carry, and with its instructions taken directly.
+  await hooks.open(openRequest({}, false, { capabilities: { ...direct, tools: false } }));
+  await hooks.open(openRequest(MARK, false, { capabilities: { ...direct, tools: false, mcpServers: false } }));
+  assert.equal(waits, 0);
 });
 
 test("Paseo's own helpers, a history open and an inactive plugin change nothing", async (t) => {
