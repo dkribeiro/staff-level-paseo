@@ -239,7 +239,7 @@ export function UsageAutomationSettings({ theme, layout }: PluginSurfaceProps) {
           />
           <SettingsInput
             label="Mode"
-            hint="Permission mode on the new provider. Empty means that provider's default."
+            hint="Permission mode on the provider in Continue on. Yours wins. Empty: the agent gets a mode of the same kind or a stricter one, and stays when there is none. For a provider with no modes, such as Pi, type any word to allow the move."
             initialValue={snapshot.config.handoff.mode}
             disabled={mutation.isPending}
             onChangeText={setHandoffMode}
@@ -306,7 +306,7 @@ export function UsageAutomationSettings({ theme, layout }: PluginSurfaceProps) {
           />
           <SettingsSwitch
             label="Always run lite agents in bypass mode"
-            hint="Lite agents skip permission prompts, whatever mode the spawner asked for."
+            hint="Off: a lite agent keeps the mode it was asked for. On: Claude lite agents never ask for permission, also when another agent starts them."
             value={snapshot.config.lite.bypassPermissions}
             disabled={mutation.isPending}
             onValueChange={(bypassPermissions) => save({

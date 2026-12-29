@@ -23,6 +23,7 @@ function fakeClient(overrides: Partial<DaemonCalls>): DaemonCalls {
     switchAgentProvider: unexpected,
     getProvidersSnapshot: unexpected,
     listPlugins: unexpected,
+    listProviderModes: unexpected,
     scheduleList: unexpected,
     scheduleUpdate: unexpected,
     ...overrides,
@@ -81,6 +82,22 @@ test("a switch passes effort as the thinking option, a mode only when set, and n
     ["a1", { provider: "codex", model: "gpt", modeId: "auto", thinkingOptionId: "high", text: "go" }],
     ["a1", { provider: "codex", model: "gpt", text: "go" }],
   ]);
+});
+
+test("a provider's modes are read for a folder, and Paseo's error is not taken for no modes", async () => {
+  const asked: unknown[] = [];
+  let error: string | null = null;
+  const daemon = new PaseoDaemon(fakeClient({
+    listProviderModes: async (...args) => {
+      asked.push(args);
+      const fetchedAt = "2026-12-25T14:00:00.000Z";
+      return { provider: "codex", requestId: "r1", fetchedAt, error, ...(error ? {} : { modes: [{ id: "auto", label: "Auto" }] }) };
+    },
+  }));
+  assert.deepEqual(await daemon.modes("codex", "/work"), [{ id: "auto", label: "Auto" }]);
+  assert.deepEqual(asked, [["codex", { cwd: "/work" }]]);
+  error = "Provider codex is not available";
+  await assert.rejects(daemon.modes("codex", "/work"), /codex is not available/);
 });
 
 function agent(id: string): PaseoAgent {
@@ -158,8 +175,9 @@ test("without an answer from the daemon, connecting and listing plugins end in t
   const offline = new PaseoDaemon(fakeClient({ connect: never, getConnectionState: () => ({ status: "connecting", attempt: 0 }) }), 5);
   await assert.rejects(offline.connect(), /did not answer in time/);
   await assert.rejects(offline.plugins(), /did not answer in time/);
-  const mute = new PaseoDaemon(fakeClient({ listPlugins: never }), 5);
+  const mute = new PaseoDaemon(fakeClient({ listPlugins: never, listProviderModes: never }), 5);
   await assert.rejects(mute.plugins(), /did not answer in time/);
+  await assert.rejects(mute.modes("claude", "/work"), /did not answer in time/);
 });
 
 test("the real client gives up in time on a server that accepts and never answers", async (t) => {

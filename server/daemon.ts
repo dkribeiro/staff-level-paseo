@@ -20,6 +20,8 @@ export interface SwitchTarget {
   effort?: string;
 }
 
+export type ProviderMode = PaseoAgent["availableModes"][number];
+
 export interface GuardDaemon {
   connect(): Promise<void>;
   connected(): boolean;
@@ -37,6 +39,8 @@ export interface GuardDaemon {
   send(agentId: string, text: string, delivery: Delivery): Promise<void>;
   switchProvider(agentId: string, target: SwitchTarget, text: string): Promise<void>;
   providers(): Promise<Array<{ id: string; label: string; usable: boolean }>>;
+  /** The permission modes of a provider in a folder. Rejects when Paseo cannot list them. */
+  modes(provider: string, cwd: string): Promise<ProviderMode[]>;
 }
 
 /** A saved schedule that starts a new agent. Its prompt and its other texts are left out on purpose. */
@@ -74,6 +78,7 @@ export type DaemonCalls = Pick<
   | "sendMessage"
   | "switchAgentProvider"
   | "getProvidersSnapshot"
+  | "listProviderModes"
   | "listPlugins"
   | "scheduleList"
   | "scheduleUpdate"
@@ -197,6 +202,12 @@ export class PaseoDaemon implements GuardDaemon {
       ...(effort ? { thinkingOptionId: effort } : {}),
       text,
     });
+  }
+
+  async modes(provider: string, cwd: string): Promise<ProviderMode[]> {
+    const { modes, error } = await withTimeLimit(this.client.listProviderModes(provider, { cwd }), this.answerMs);
+    if (error) throw new Error(error);
+    return modes ?? [];
   }
 
   async providers(): Promise<Array<{ id: string; label: string; usable: boolean }>> {

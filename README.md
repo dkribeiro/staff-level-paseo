@@ -19,7 +19,7 @@ A [Paseo](https://paseo.sh) plugin that gives every coding agent the working rul
 | Skills | `work-director`, `orchestrate` and `agent-summary`, for leading several agents and keeping track of their work |
 | Records | Tokens, API-equivalent cost, duration, tool calls, commands, skills and subagents, by provider, model, skill, project and agent |
 | Usage guard | Tells agents to pause at 90% of a usage window of up to 24 hours, and resumes them after the reset. An agent that a longer limit stopped, such as a weekly one, is resumed too. It needs a provider whose usage Paseo can read |
-| Lite agents | `/lite` with a Claude model starts a small agent for quick lookups, without the project's instructions and skills |
+| Lite agents | `/lite` with a Claude model starts a small agent for quick lookups, without the project's instructions and skills. It keeps the permission mode that it was started with, unless you turn on **Always run lite agents in bypass mode** in the plugin's Usage settings |
 | Light grep (off until you turn it on) | Markdown files in the folders you choose get a first line that says when to read them. An agent's `grep` over Markdown then returns only those lines, unless the agent asks for the full text |
 | Weekly review (off until you choose a model) | An agent reads the summaries and records, and proposes new, changed or unused skills and tools. You decide on each one |
 | Guided setup | An agent asks you the setup questions in a chat, or you fill in a form |
@@ -41,8 +41,7 @@ These are on from the start:
 
 - **Reviews use more of your limits.** Each agent is told to start a reviewer, on another vendor's model if you have one, and to give it the task and the changes. You cannot turn off this rule alone.
 - **Schedules without a model stop working.** A saved schedule that starts a new agent without a model fails at its next run. The setup lists these schedules and can set a model. To let agents start without a model again, turn off **Refuse agents without a model** on the setup screen.
-- **Agents can move to another provider.** Near a limit, an agent can continue on another provider that you use, and take its conversation with it. To stop this, turn off **Give agents pacing tools** in the plugin's Usage settings; agents that are already open can keep the tools.
-- **Lite agents do not ask for permission.** A Claude agent whose title starts with `lite:` gets a shell in bypass mode, also when another agent starts it. To stop this, turn off **Always run lite agents in bypass mode** in the same settings.
+- **Agents can move to another provider.** Near a limit, an agent can continue on another provider that you use, and take its conversation with it. A moved agent gets a permission mode of the same kind or a stricter one, and stays where it is when there is none. A **Mode** that you choose for that provider wins. To stop these moves, turn off **Give agents pacing tools** in the plugin's Usage settings; agents that are already open can keep the tools.
 - **Sessions outside Paseo are counted too.** The plugin reads the session files of Claude Code, Codex, OpenCode, Pi and Oh My Pi on the machine, also old ones.
 
 ## First start

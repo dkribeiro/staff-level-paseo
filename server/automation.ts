@@ -12,7 +12,15 @@ import type { UsageProvider, UsageSnapshot } from "../shared/usage.ts";
 import { outcomeUnknown, refusedWhileRunning, type GuardDaemon, type SwitchTarget } from "./daemon.ts";
 import { deliveryFor, earlyPause, exhaustedReset, planResume, recovered } from "./guard-rules.ts";
 import type { GuardState, StateFile, WaitingAgent } from "./guard-state.ts";
-import { handoffText, headroomKnown, parseTarget, refuseHandoff, targetReport } from "./handoff.ts";
+import {
+  handoffMode,
+  handoffText,
+  headroomKnown,
+  noModeRefusal,
+  parseTarget,
+  refuseHandoff,
+  targetReport,
+} from "./handoff.ts";
 import { isLimitStop, limitResetAt, type TimelineItem } from "./limit-stop.ts";
 import { hasResumePrompt, hasWorkMessage, isExplicitManualResume, PAUSE_PREFIX, RESUME_PROMPT, RETRY_PROMPT } from "./pause-state.ts";
 
@@ -56,11 +64,18 @@ interface CompactRequest {
   focus: string;
 }
 
+/** Where an agent goes. Its mode there is chosen at the move, from the mode it has then. */
+type Destination = Omit<SwitchTarget, "modeId">;
+
+/** The mode to pass for an agent as it is now, or why it must not move. */
+type ModeRule = (agent: PaseoAgent) => { modeId?: string } | { refusal: string };
+
 interface HandoffRequest {
   kind: "handoff";
   note: string;
   from: string;
-  target: SwitchTarget;
+  cwd: string;
+  target: Destination;
 }
 
 type EarlyPause = NonNullable<ReturnType<typeof earlyPause>>;
@@ -68,7 +83,8 @@ type EarlyPause = NonNullable<ReturnType<typeof earlyPause>>;
 interface Move {
   agentId: string;
   from: string;
-  target: SwitchTarget;
+  cwd: string;
+  target: Destination;
   text: string;
   /** Checked right before the switch: another path may have settled the agent meanwhile. */
   wanted(): boolean;
@@ -114,8 +130,8 @@ function pausePrompt({ window }: EarlyPause, thresholdPct: number): string {
   return `${PAUSE_PREFIX} You reached the configured ${thresholdPct}% threshold (${window.label} ${Math.round(window.usedPct ?? 0)}%). Pause now.`;
 }
 
-function switchTarget(target: { provider: string; model: string }, modeId: string, effort: string): SwitchTarget {
-  return { ...target, ...(modeId ? { modeId } : {}), ...(effort ? { effort } : {}) };
+function destination(target: { provider: string; model: string }, effort: string): Destination {
+  return { ...target, ...(effort ? { effort } : {}) };
 }
 
 /**
@@ -345,14 +361,17 @@ export class UsageAutomation {
     const [own, host] = await Promise.all([this.orElse(this.daemon.agentUsage(agentId), null), this.hostUsageIfKnown()]);
     const refusal = await this.refusal(agent, target, own ?? [], host);
     if (!target || refusal !== null) return refusal ?? "Not queued.";
+    const mode = (await this.modeRule(agent.provider, target.provider, agent.cwd))(agent);
+    if ("refusal" in mode) {
+      return `Not queued: ${mode.refusal} Choose a provider/model on another provider, or pause until your window resets.`;
+    }
     if (this.stops.get(agentId) !== stops) return STOPPED_REQUEST;
-    const { continueOn, mode } = this.config.handoff;
-    const modeForTarget = parseTarget(continueOn)?.provider === target.provider ? mode : "";
     this.requests.set(agentId, {
       kind: "handoff",
       note,
       from: agent.provider,
-      target: switchTarget(target, modeForTarget, effort ?? ""),
+      cwd: agent.cwd,
+      target: destination(target, effort ?? ""),
     });
     const unknown = headroomKnown(target, host) ? "" : " The headroom there is unknown: Paseo has no reading for it now.";
     return `Handoff queued to ${target.provider}/${target.model}.${unknown} When this turn ends, you continue there yourself, as the same agent, with your history and this note. Commit your work and end your turn; do not continue after it.`;
@@ -677,9 +696,9 @@ export class UsageAutomation {
   }
 
   private async runHandoffRequest(agentId: string, request: HandoffRequest, patient: boolean): Promise<boolean> {
-    const { from, target, note } = request;
+    const { from, cwd, target, note } = request;
     const wanted = () => this.requests.get(agentId) === request;
-    const result = await this.move({ agentId, from, target, text: handoffText(note), wanted, patient });
+    const result = await this.move({ agentId, from, cwd, target, text: handoffText(note), wanted, patient });
     // Still running, or replaced by a newer request: that one stays for the next tick or turn end.
     if (result.status === "later" || (result.status === "gone" && !wanted())) return false;
     if (wanted()) this.requests.delete(agentId);
@@ -700,7 +719,7 @@ export class UsageAutomation {
   }
 
   private async handOffAutomatically(agentId: string, patient: boolean): Promise<void> {
-    const { handOffStopped, continueOn, mode, effort } = this.config.handoff;
+    const { handOffStopped, continueOn, effort } = this.config.handoff;
     const target = handOffStopped ? parseTarget(continueOn) : null;
     const entry = this.waiting.get(agentId);
     if (!target || entry?.phase !== "paused" || !providerOn(this.config, entry.provider)) return;
@@ -718,7 +737,8 @@ export class UsageAutomation {
     const result = await this.move({
       agentId,
       from: entry.provider,
-      target: switchTarget(target, mode, effort),
+      cwd: agent.cwd,
+      target: destination(target, effort),
       text: handoffText(null),
       wanted: () => this.waiting.get(agentId) === entry,
       patient,
@@ -737,6 +757,27 @@ export class UsageAutomation {
     return refuseHandoff({ from, target, usable, own, host, thresholdPct: this.config.thresholdPct, now: this.now() });
   }
 
+  /**
+   * Reads what the choice needs, so that it can then be made from the agent's mode at that moment.
+   * The Mode that the user set for the target is used as it is.
+   */
+  private async modeRule(from: string, to: string, cwd: string): Promise<ModeRule> {
+    const { continueOn, mode } = this.config.handoff;
+    if (mode && parseTarget(continueOn)?.provider === to) return () => ({ modeId: mode });
+    const reads = await Promise.allSettled([this.daemon.modes(from, cwd), this.daemon.modes(to, cwd)]);
+    const [sourceModes, targetModes] = reads.map((read) => read.status === "fulfilled" ? read.value : []);
+    const failed = reads.find((read) => read.status === "rejected");
+    if (failed) this.fail(`cannot read the permission modes of ${from} and ${to}`, failed.reason);
+    return (agent) => {
+      const choice = handoffMode({ agent, sourceModes, targetModes });
+      // No mode to pass: the agent is known to run unattended, which a missing list cannot change.
+      if (failed && (!choice || choice.modeId)) {
+        return { refusal: `the permission modes of ${from} and ${to} could not be read (${errorMessage(failed.reason)}).` };
+      }
+      return choice ?? { refusal: noModeRefusal(to, targetModes) };
+    };
+  }
+
   /** Paseo refuses the switch while the agent runs, and a turn-end hook can arrive just before it is idle. */
   private async move(move: Move): Promise<MoveResult> {
     if (this.claimed.has(move.agentId)) return { status: "later" };
@@ -753,7 +794,9 @@ export class UsageAutomation {
   }
 
   private async tryMove(move: Move): Promise<MoveResult> {
-    const { agentId, from, target, text, wanted } = move;
+    const { agentId, from, cwd, target, text, wanted } = move;
+    // Read before the agent, so that no other wait lies between reading its mode and the switch.
+    const modeRule = await this.modeRule(from, target.provider, cwd);
     let agent: PaseoAgent | null;
     try {
       agent = await this.daemon.agent(agentId);
@@ -763,8 +806,10 @@ export class UsageAutomation {
     }
     if (!wanted() || !agent || agent.archivedAt || agent.provider !== from) return { status: "gone" };
     if (isBusy(agent)) return { status: "later" };
+    const mode = modeRule(agent);
+    if ("refusal" in mode) return { status: "failed", error: mode.refusal };
     try {
-      await this.daemon.switchProvider(agentId, target, text);
+      await this.daemon.switchProvider(agentId, { ...target, ...mode }, text);
     } catch (error) {
       if (refusedWhileRunning(error)) return { status: "later" };
       return this.settleFailedSwitch(move, error);

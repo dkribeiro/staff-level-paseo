@@ -38,6 +38,24 @@ export function agentSnapshot(id: string, changes: Partial<PaseoAgent> = {}): Pa
   };
 }
 
+type Mode = PaseoAgent["availableModes"][number];
+
+const mode = (id: string, colorTier?: string, isUnattended?: boolean): Mode => ({
+  id, label: id, ...(colorTier ? { colorTier } : {}), ...(isUnattended ? { isUnattended } : {}),
+});
+
+/** The providers' modes as Paseo 0.23.0 lists them to a plugin: it sends the tier as the colour tier only. */
+export const providerModes: Readonly<Record<string, Mode[]>> = {
+  claude: [
+    mode("plan", "planning"), mode("default", "safe"), mode("acceptEdits", "moderate"),
+    mode("auto", "moderate"), mode("bypassPermissions", "dangerous", true),
+  ],
+  codex: [mode("auto", "moderate"), mode("auto-review", "moderate"), mode("full-access", "dangerous", true)],
+  opencode: [mode("build", "moderate"), mode("plan", "planning")],
+  cursor: [mode("agent", "moderate"), mode("plan", "planning")],
+  pi: [],
+};
+
 export class FakeDaemon implements GuardDaemon {
   readonly agents = new Map<string, PaseoAgent>();
   /** Each agent's own reading. An agent without one has no live session. */
@@ -45,12 +63,14 @@ export class FakeDaemon implements GuardDaemon {
   host: UsageProvider[] = [];
   commandNames: string[] = [];
   usable = ["claude", "cursor", "opencode"];
+  modesOf: Record<string, Mode[]> = { ...providerModes };
   readonly sent: Array<{ agentId: string; text: string; delivery: Delivery }> = [];
   readonly switches: Array<{ agentId: string; target: SwitchTarget; text: string }> = [];
   closed = false;
 
+  /** In bypass mode unless told otherwise, so that no handoff needs a mode. */
   add(id: string, changes: Partial<PaseoAgent> = {}): void {
-    this.agents.set(id, agentSnapshot(id, changes));
+    this.agents.set(id, agentSnapshot(id, { currentModeId: "bypassPermissions", ...changes }));
   }
 
   change(id: string, changes: Partial<PaseoAgent>): void {
@@ -96,7 +116,11 @@ export class FakeDaemon implements GuardDaemon {
     this.change(agentId, { provider: target.provider, model: target.model, status: "running" });
   }
 
+  async modes(provider: string): Promise<Mode[]> {
+    return this.modesOf[provider] ?? [];
+  }
+
   async providers(): Promise<Array<{ id: string; label: string; usable: boolean }>> {
-    return ["claude", "codex", "cursor", "opencode"].map((id) => ({ id, label: id, usable: this.usable.includes(id) }));
+    return ["claude", "codex", "cursor", "opencode", "pi"].map((id) => ({ id, label: id, usable: this.usable.includes(id) }));
   }
 }

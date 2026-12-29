@@ -1439,6 +1439,166 @@ test("an agent being handed off gets no resume from a tick", async (t) => {
   assert.equal(daemon.switches.length, 1);
 });
 
+// The agent's permissions after a handoff
+
+/** A requested handoff of an agent in this mode, run to the end of its turn. */
+async function handOffIn(t: TestContext, currentModeId: string | null, config: Partial<AutomationConfig> = {}, provider = kimi) {
+  const context = await setup(t, { config });
+  context.daemon.add("a1", { currentModeId });
+  context.daemon.usable = ["claude", "codex", "opencode", "pi"];
+  const answer = await context.guard.requestHandOff("a1", { provider, note: "Go on." });
+  context.daemon.change("a1", { status: "idle" });
+  await context.guard.onTurnEnded("a1", "claude", "t1", completed, []);
+  return { ...context, answer };
+}
+
+const modesSwitchedTo = (daemon: FakeDaemon) => daemon.switches.map(({ target }) => target.modeId);
+
+test("a requested handoff keeps within the agent's permissions", async (t) => {
+  assert.deepEqual(modesSwitchedTo((await handOffIn(t, "plan")).daemon), ["plan"]);
+  assert.deepEqual(modesSwitchedTo((await handOffIn(t, "acceptEdits")).daemon), ["build"]);
+  assert.deepEqual(modesSwitchedTo((await handOffIn(t, "bypassPermissions")).daemon), [undefined]);
+});
+
+test("the Mode the user set for the target is used as it is, without reading any modes", async (t) => {
+  const chosen = { handoff: { ...defaultAutomationConfig.handoff, continueOn: kimi, mode: "build" } };
+  const daemon = new FakeDaemon();
+  t.mock.method(daemon, "modes", async () => { throw new Error("offline"); });
+  const context = await setup(t, { config: chosen, daemon });
+  daemon.add("a1", { currentModeId: "plan", status: "idle" });
+  await context.guard.requestHandOff("a1", { provider: kimi, note: "Go on." });
+  await context.guard.onTurnEnded("a1", "claude", "t1", completed, []);
+  assert.deepEqual(modesSwitchedTo(daemon), ["build"]);
+});
+
+test("a handoff to a provider with no mode that keeps within the permissions is refused", async (t) => {
+  const { answer, daemon } = await handOffIn(t, "plan", {}, "pi/openai/gpt-5.6");
+  assert.match(answer, /^Not queued: pi has no permission modes/);
+  assert.match(answer, /"Continue on".*"Mode"/);
+  assert.match(answer, /another provider, or pause/);
+  assert.deepEqual(daemon.switches, []);
+});
+
+test("a handoff is refused when the permission modes cannot be read", async (t) => {
+  for (const unreadable of ["claude", "opencode"]) {
+    const daemon = new FakeDaemon();
+    const read = daemon.modes.bind(daemon);
+    t.mock.method(daemon, "modes", async (provider: string) => {
+      if (provider === unreadable) throw new Error("Provider is not available");
+      return read(provider);
+    });
+    const { guard } = await setup(t, { daemon });
+    daemon.add("a1", { currentModeId: "acceptEdits", status: "idle" });
+    assert.match(
+      await guard.requestHandOff("a1", { provider: kimi, note: "Go on." }),
+      /^Not queued: .*could not be read.*Provider is not available/s,
+    );
+    await guard.onTurnEnded("a1", "claude", "t1", completed, []);
+    assert.deepEqual(daemon.switches, []);
+  }
+});
+
+test("the modes are those of the agent's folder", async (t) => {
+  const { guard, daemon } = await setup(t);
+  const asked = t.mock.method(daemon, "modes");
+  daemon.add("a1", { currentModeId: "acceptEdits", cwd: "/projects/shop", status: "idle" });
+  await guard.requestHandOff("a1", { provider: kimi, note: "Go on." });
+  assert.deepEqual(asked.mock.calls.map(({ arguments: args }) => args), [["claude", "/projects/shop"], ["opencode", "/projects/shop"]]);
+});
+
+test("the agent's mode at the move decides, not the one at the request", async (t) => {
+  const { guard, daemon } = await setup(t);
+  daemon.add("a1", { currentModeId: "bypassPermissions" });
+  await guard.requestHandOff("a1", { provider: kimi, note: "Go on." });
+  daemon.change("a1", { status: "idle", currentModeId: "plan" });
+  await guard.onTurnEnded("a1", "claude", "t1", completed, []);
+  assert.deepEqual(modesSwitchedTo(daemon), ["plan"]);
+});
+
+const planSwitch = (value: boolean) => ({ features: [{ type: "toggle" as const, id: "plan_mode", label: "Plan", value }] });
+
+test("the Plan switch as it is at the move decides", async (t) => {
+  for (const currentModeId of ["auto", "full-access"]) {
+    const { guard, daemon } = await setup(t);
+    daemon.usable = ["codex", "claude"];
+    daemon.add("a1", { provider: "codex", currentModeId, ...planSwitch(false) });
+    await guard.requestHandOff("a1", { provider: "claude/claude-opus-5-6", note: "Go on." });
+    daemon.change("a1", { status: "idle", ...planSwitch(true) });
+    await guard.onTurnEnded("a1", "codex", "t1", completed, []);
+    assert.deepEqual(modesSwitchedTo(daemon), ["plan"], currentModeId);
+  }
+});
+
+/** A requested handoff of a Claude agent while the modes of one provider cannot be read. */
+async function handOffWithout(t: TestContext, unreadable: string, agent: Parameters<FakeDaemon["add"]>[1]) {
+  const daemon = new FakeDaemon();
+  const read = daemon.modes.bind(daemon);
+  t.mock.method(daemon, "modes", async (provider: string) => {
+    if (provider === unreadable) throw new Error("Paseo did not answer in time.");
+    return read(provider);
+  });
+  const { guard } = await setup(t, { daemon });
+  daemon.add("a1", { status: "idle", ...agent });
+  const answer = await guard.requestHandOff("a1", { provider: kimi, note: "Go on." });
+  await guard.onTurnEnded("a1", "claude", "t1", completed, []);
+  return { answer, modes: modesSwitchedTo(daemon) };
+}
+
+test("an agent already known to run unattended moves also when a list cannot be read", async (t) => {
+  assert.deepEqual((await handOffWithout(t, "opencode", { currentModeId: "bypassPermissions" })).modes, [undefined]);
+  const own = [{ id: "bypassPermissions", label: "Bypass", isUnattended: true }];
+  assert.deepEqual((await handOffWithout(t, "claude", { currentModeId: "bypassPermissions", availableModes: own })).modes, [undefined]);
+});
+
+test("an agent that is not known to run unattended, or is planning, does not move without the lists", async (t) => {
+  // Nothing but the source's list says that this agent runs unattended.
+  const unknown = await handOffWithout(t, "claude", { currentModeId: "bypassPermissions" });
+  assert.match(unknown.answer, /^Not queued: .*could not be read/s);
+  assert.deepEqual(unknown.modes, []);
+  const planning = await handOffWithout(t, "opencode", { currentModeId: "bypassPermissions", ...planSwitch(true) });
+  assert.match(planning.answer, /^Not queued: .*could not be read/s);
+  assert.deepEqual(planning.modes, []);
+});
+
+test("a queued handoff that no mode fits any more does not happen, and the user is told", async (t) => {
+  const { guard, daemon, notices, noticeTexts, saved, waiting } = await setup(t);
+  daemon.usable = ["claude", "codex"];
+  daemon.add("a1", { currentModeId: "acceptEdits" });
+  assert.match(await guard.requestHandOff("a1", { provider: "codex/gpt-5.6", note: "Go on." }), /^Handoff queued/);
+  daemon.change("a1", { status: "idle", currentModeId: "plan" });
+  await guard.onTurnEnded("a1", "claude", "t1", limitFailure, []);
+  await guard.tick();
+  assert.deepEqual(daemon.switches, []);
+  assert.deepEqual(notices, ["a1"]);
+  assert.match(noticeTexts[0], /^Handoff failed: .*codex.*"Continue on".*"Mode"/s);
+  assert.match((await saved()).decisions[0].outcome, /^failed: /);
+  assert.equal((await waiting("a1"))?.reason, "limit", "it is resumed as usual");
+});
+
+test("an automatic handoff with an empty Mode keeps within the agent's permissions", async (t) => {
+  const { guard, daemon } = await setup(t, { config: withHandoff({ continueOn: kimi }) });
+  daemon.add("a1", { currentModeId: "plan", status: "idle" });
+  await guard.onTurnEnded("a1", "claude", "t1", limitFailure, []);
+  assert.deepEqual(modesSwitchedTo(daemon), ["plan"]);
+});
+
+test("an automatic handoff that no mode fits pauses and resumes the agent as usual", async (t) => {
+  // Pi has no modes, and OpenCode's only mode that allows no more is for planning.
+  for (const continueOn of ["pi/openai/gpt-5.6", kimi]) {
+    const { guard, daemon, waiting, notices, passHours } = await setup(t, { config: withHandoff({ continueOn }) });
+    daemon.usable = ["claude", "opencode", "pi"];
+    daemon.add("a1", { currentModeId: "default", status: "idle" });
+    await guard.onTurnEnded("a1", "claude", "t1", limitFailure, []);
+    await guard.tick();
+    assert.deepEqual(daemon.switches, [], continueOn);
+    assert.ok(await waiting("a1"), continueOn);
+    assert.deepEqual(notices, []);
+    passHours(2);
+    await guard.tick();
+    assert.equal(daemon.sent.length, 1, continueOn);
+  }
+});
+
 // The agent's own compaction
 
 test("an agent's compaction is queued when its turn ends", async (t) => {

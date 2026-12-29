@@ -25,7 +25,7 @@ export const liteConfigSchema = z.object({
 export const defaultLiteConfig = {
   tools: "Read,Grep,Glob,Bash,ToolSearch",
   defaultProvider: "",
-  bypassPermissions: true,
+  bypassPermissions: false,
 };
 
 export const automationConfigSchema = z.object({

@@ -173,7 +173,7 @@ export function createTools({ automation, spend, signals }: ToolDeps): UsageTool
     }),
     pacingTool({
       name: "hand_off_self",
-      description: "Continue your task on another provider and model, when this turn ends. You stay the same agent, with your history and workspace. Only when your window runs out within 30 minutes or reaches the usage threshold; refused earlier, but only when Paseo has a reading of your quota. Commit first, then end your turn.",
+      description: "Continue your task on another provider and model, when this turn ends. You stay the same agent, with your history and workspace. You get a permission mode there of the same kind as yours or a stricter one, unless the user chose its mode; refused when there is none. Only when your window runs out within 30 minutes or reaches the usage threshold; refused earlier, but only when Paseo has a reading of your quota. Commit first, then end your turn.",
       input: z.object({
         provider: z.string().describe("Where to continue, as provider/model. The model may itself contain slashes."),
         note: z.string().describe("What you need to continue: the goal, what is done, what is next, and where the state is."),

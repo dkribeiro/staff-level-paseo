@@ -1,8 +1,16 @@
+import type { PaseoAgent } from "@getpaseo/client";
 import { minutesToRunOut, resetsSoon } from "../shared/pace.ts";
 import type { UsageProvider, UsageSnapshot } from "../shared/usage.ts";
+import type { ProviderMode } from "./daemon.ts";
 import { currentWindows } from "./guard-rules.ts";
 
 const HANDOFF_LEAD_MINUTES = 30;
+
+/** From the strictest to the loosest. Paseo sends a plugin a mode's permission tier as its colour tier only. */
+const PERMISSION_TIERS = ["planning", "safe", "moderate", "dangerous"];
+const PLANNING = PERMISSION_TIERS.indexOf("planning");
+const ASKS_FIRST = PERMISSION_TIERS.indexOf("safe");
+const UNATTENDED = PERMISSION_TIERS.indexOf("dangerous");
 
 interface Target {
   provider: string;
@@ -84,6 +92,56 @@ export function refuseHandoff({ from, target, usable, own, host, thresholdPct, n
     return `Not queued: no window of yours that lasts another 15 minutes is at the ${thresholdPct}% threshold or runs out within ${HANDOFF_LEAD_MINUTES} minutes. A handoff costs a full context rebuild, so keep working. Call get_pace_signals at your next checkpoint and hand off only when the run-out is that close.`;
   }
   return null;
+}
+
+/** How much a mode allows, or null when it does not say: it has a colour of its own, or none. */
+function permissionRank(mode: Partial<ProviderMode>): number | null {
+  if (mode.isUnattended) return UNATTENDED;
+  const rank = PERMISSION_TIERS.indexOf(mode.colorTier ?? "");
+  if (rank >= 0) return rank;
+  // OpenCode sends a user's own colour in place of the tier, so its plan mode is known by this name only.
+  return mode.id === "plan" ? PLANNING : null;
+}
+
+/**
+ * The mode to pass on a handoff: of the same rank as the agent's on the target, or a stricter one.
+ * A planning mode is only for an agent that is planning, because another one could not work in it.
+ * Without `modeId` none is passed. Null when no mode of the target fits.
+ */
+export function handoffMode({ agent, sourceModes, targetModes }: {
+  agent: Pick<PaseoAgent, "currentModeId" | "availableModes" | "features">;
+  sourceModes: readonly ProviderMode[];
+  targetModes: readonly ProviderMode[];
+}): { modeId?: string } | null {
+  const isCurrent = ({ id }: ProviderMode) => id === agent.currentModeId;
+  // A live agent can list its modes without tiers, which the provider's list has.
+  const current = {
+    id: agent.currentModeId ?? undefined,
+    ...sourceModes.find(isCurrent),
+    ...agent.availableModes.find(isCurrent),
+  };
+  // Codex plans by a switch of its own, and its mode stays what it was.
+  const planSwitchOn = agent.features?.some(({ id, value }) => id === "plan_mode" && value === true);
+  const limit = planSwitchOn ? PLANNING : permissionRank(current) ?? ASKS_FIRST;
+  // Nothing allows more, so the target's default cannot.
+  if (limit === UNATTENDED) return {};
+  const [loosest] = targetModes
+    .flatMap((mode) => {
+      const rank = permissionRank(mode);
+      const fits = rank !== null && rank <= limit && (rank !== PLANNING || limit === PLANNING);
+      return fits ? [{ modeId: mode.id, rank }] : [];
+    })
+    // A stable sort, so that of equal modes the first listed stays first.
+    .sort((a, b) => b.rank - a.rank);
+  return loosest ? { modeId: loosest.modeId } : null;
+}
+
+/** Why no mode was found, in words for the agent and the user. */
+export function noModeRefusal(provider: string, targetModes: readonly ProviderMode[]): string {
+  const [problem, choice] = targetModes.length > 0
+    ? [`${provider} has no mode that fits this agent's permissions`, `set its "Mode"`]
+    : [`${provider} has no permission modes, so none fits this agent's permissions`, `write any word in "Mode"`];
+  return `${problem}. To allow the move, the user can name ${provider} in "Continue on" and ${choice} in the plugin's Usage settings.`;
 }
 
 export function handoffText(note: string | null): string {

@@ -26,12 +26,14 @@ interface Setup {
   lightGrep?: LightGrepHook;
   readFeatures?: () => Promise<{ lightGrep: { enabled: boolean; folders: string[] } }>;
   active?: boolean;
+  bypassLite?: boolean;
   modelRule?: () => boolean;
   models?: () => Promise<{ models?: unknown[]; error?: string | null }>;
 }
 
 function setup(t: TestContext, {
-  pacing = true, start = async () => {}, tokenReadable = true, lightGrep = grepping, active = true, modelRule = () => true,
+  pacing = true, start = async () => {}, tokenReadable = true, lightGrep = grepping, active = true, bypassLite = false,
+  modelRule = () => true,
   readFeatures = async () => ({ lightGrep: { enabled: false, folders: [] } }),
   models = async () => ({ models: [{ id: "one" }], error: null }),
 }: Setup = {}) {
@@ -53,7 +55,7 @@ function setup(t: TestContext, {
   const hooks = agentHooks({
     automation: {
       start: async () => { await start(); loaded = true; },
-      liteConfig: () => whenLoaded(defaultAutomationConfig.lite),
+      liteConfig: () => whenLoaded({ ...defaultAutomationConfig.lite, bypassPermissions: bypassLite }),
       pacingEnabled: () => whenLoaded(pacing),
     },
     tools: [...tools, grouped(tools[0], "light_grep", "light-grep"), grouped(tools[0], "propose", "review")],
@@ -132,7 +134,6 @@ test("a lite Claude agent is marked lite and started lean", async (t) => {
   ));
   assert.deepEqual(created?.metadata, LITE);
   assert.deepEqual(created?.env, { KEEP: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
-  assert.equal(created?.config.modeId, "bypassPermissions");
   assert.deepEqual(created?.config.providerOptions, {
     extraArgs: {
       verbose: null,
@@ -142,6 +143,18 @@ test("a lite Claude agent is marked lite and started lean", async (t) => {
       tools: defaultAutomationConfig.lite.tools,
     },
   });
+});
+
+test("a lite agent keeps the mode it was asked for, unless the user chose bypass mode", async (t) => {
+  assert.equal(defaultAutomationConfig.lite.bypassPermissions, false, "bypass mode is the user's choice");
+  const modeOf = async (bypassLite: boolean, modeId?: string) => {
+    const { hooks } = setup(t, { bypassLite });
+    return (await hooks.create(createRequest({ title: "lite: look", ...(modeId ? { modeId } : {}) })))?.config.modeId;
+  };
+  assert.equal(await modeOf(false, "plan"), "plan");
+  assert.equal(await modeOf(false), undefined);
+  assert.equal(await modeOf(true, "plan"), "bypassPermissions");
+  assert.equal(await modeOf(true), "bypassPermissions");
 });
 
 test("lite is Claude only, and copied marks do not survive", async (t) => {
@@ -340,7 +353,7 @@ test("a fault of the plugin is logged and leaves the request as it is", async (t
 });
 
 test("a lite agent that Paseo creates again from its record stays lite, in the mode it has now", async (t) => {
-  const { hooks } = setup(t, lightGrepIsOn);
+  const { hooks } = setup(t, { ...lightGrepIsOn, bypassLite: true });
   const created = await hooks.create(createRequest({ title: "lite: look" }));
   // The record has no title in its config.
   const { title: _title, ...stored } = created!.config;

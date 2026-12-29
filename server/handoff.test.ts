@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { UsageProvider, UsageSnapshot, UsageWindow } from "../shared/usage.ts";
+import { providerModes } from "./fixtures/daemon.ts";
 import { claude, codex, minimax, openCodeGo, quotaReports } from "./fixtures/reports.ts";
-import { handoffDue, handoffText, headroomKnown, parseTarget, refuseHandoff, targetReport } from "./handoff.ts";
+import { handoffDue, handoffMode, handoffText, headroomKnown, noModeRefusal, parseTarget, refuseHandoff, targetReport } from "./handoff.ts";
 import { toSnapshot, toUsageProvider, type ReportEntry } from "./native-usage.ts";
 
 const now = Date.parse("2026-12-25T14:00:00.000Z");
@@ -178,4 +179,114 @@ test("headroom is known only with a report and a usage number in a counting wind
   assert.equal(headroomKnown(goTarget, snapshot()), false);
   assert.equal(headroomKnown({ provider: "openrouter-host", model: "x" }, host), false);
   assert.equal(headroomKnown({ provider: "minimax", model: "MiniMax-M3" }, host), false);
+});
+
+/** A live Claude or Codex agent lists its modes without tiers; only the provider's list has them. */
+const untiered = (provider: string) => providerModes[provider].map(({ id, label }) => ({ id, label }));
+
+function modeFor(current: string | null, target: string, from = "claude"): ReturnType<typeof handoffMode> {
+  return handoffMode({
+    agent: { currentModeId: current, availableModes: untiered(from) },
+    sourceModes: providerModes[from],
+    targetModes: providerModes[target],
+  });
+}
+
+test("an agent gets the target's loosest mode that allows no more than its own", () => {
+  assert.deepEqual(modeFor("plan", "opencode"), { modeId: "plan" });
+  assert.deepEqual(modeFor("acceptEdits", "opencode"), { modeId: "build" });
+  assert.deepEqual(modeFor("acceptEdits", "codex"), { modeId: "auto" }, "of two equal modes, the first listed");
+  assert.deepEqual(modeFor("auto", "claude", "codex"), { modeId: "acceptEdits" });
+});
+
+test("an agent that runs unattended needs no mode, because nothing allows more", () => {
+  assert.deepEqual(modeFor("bypassPermissions", "codex"), {});
+  assert.deepEqual(modeFor("full-access", "pi", "codex"), {});
+  const unattended = { id: "yolo", label: "yolo", colorTier: "moderate", isUnattended: true };
+  assert.deepEqual(handoffMode({ agent: { currentModeId: "yolo", availableModes: [unattended] }, sourceModes: [], targetModes: [] }), {});
+});
+
+test("no mode fits when every mode of the target allows more, or there is none", () => {
+  assert.equal(modeFor("plan", "codex"), null);
+  assert.equal(modeFor("default", "codex"), null);
+  assert.equal(modeFor("acceptEdits", "pi"), null);
+});
+
+test("only an agent that is planning gets a planning mode", () => {
+  for (const current of ["default", "acceptEdits", "auto"]) {
+    const agent = { currentModeId: current, availableModes: [] };
+    const planningOnly = providerModes.opencode.filter(({ id }) => id === "plan");
+    assert.equal(handoffMode({ agent, sourceModes: providerModes.claude, targetModes: planningOnly }), null, current);
+  }
+  assert.equal(modeFor("default", "opencode"), null);
+  assert.equal(modeFor("default", "cursor"), null);
+});
+
+test("a mode called plan that says nothing of how much it allows counts as planning", () => {
+  // As OpenCode sends a mode with a colour of the user's own.
+  const coloured = [{ id: "build", label: "build", colorTier: "#00ff00" }, { id: "plan", label: "plan", colorTier: "#ff0000" }];
+  const planning = { currentModeId: "plan", availableModes: [{ id: "plan", label: "plan" }] };
+  assert.deepEqual(handoffMode({ agent: planning, sourceModes: coloured, targetModes: providerModes.claude }), { modeId: "plan" });
+  assert.deepEqual(
+    handoffMode({ agent: { currentModeId: "plan", availableModes: [] }, sourceModes: [], targetModes: coloured }),
+    { modeId: "plan" },
+    "also when no list has the mode",
+  );
+  const asking = { currentModeId: "default", availableModes: [] };
+  assert.equal(handoffMode({ agent: asking, sourceModes: providerModes.claude, targetModes: coloured }), null);
+});
+
+test("no other name counts, and a plan mode that runs unattended stays unattended", () => {
+  for (const id of ["Plan", "planner", "read-plan"]) {
+    const agent = { currentModeId: id, availableModes: [{ id, label: id }] };
+    assert.deepEqual(handoffMode({ agent, sourceModes: [], targetModes: providerModes.claude }), { modeId: "default" }, id);
+  }
+  const unattended = { currentModeId: "plan", availableModes: [{ id: "plan", label: "plan", isUnattended: true }] };
+  assert.deepEqual(handoffMode({ agent: unattended, sourceModes: [], targetModes: [] }), {});
+});
+
+test("an agent with the Plan switch on is planning, whatever its mode", () => {
+  const planSwitch = (value: boolean) => [{ type: "toggle" as const, id: "plan_mode", label: "Plan", value }];
+  const modeWithSwitch = (currentModeId: string, target: string, value: boolean) => handoffMode({
+    agent: { currentModeId, availableModes: untiered("codex"), features: planSwitch(value) },
+    sourceModes: providerModes.codex,
+    targetModes: providerModes[target],
+  });
+  for (const mode of ["auto", "full-access"]) {
+    assert.deepEqual(modeWithSwitch(mode, "claude", true), { modeId: "plan" }, mode);
+    assert.deepEqual(modeWithSwitch(mode, "opencode", true), { modeId: "plan" }, mode);
+    assert.equal(modeWithSwitch(mode, "pi", true), null, mode);
+  }
+  assert.deepEqual(modeWithSwitch("auto", "claude", false), { modeId: "acceptEdits" });
+  assert.deepEqual(modeWithSwitch("full-access", "claude", false), {});
+});
+
+test("writing any word is advised only for a provider with no modes to choose from", () => {
+  assert.match(noModeRefusal("codex", providerModes.codex), /set its "Mode"/);
+  assert.doesNotMatch(noModeRefusal("codex", providerModes.codex), /any word/);
+  assert.match(noModeRefusal("pi", []), /any word in "Mode"/);
+});
+
+test("a mode that does not say how much it allows never counts on the target", () => {
+  const agent = { currentModeId: "acceptEdits", availableModes: [] };
+  const unknown = [{ id: "a", label: "a" }, { id: "b", label: "b", colorTier: "#ff0000" }];
+  const source = providerModes.claude;
+  assert.equal(handoffMode({ agent, sourceModes: source, targetModes: unknown }), null);
+  assert.deepEqual(
+    handoffMode({ agent, sourceModes: source, targetModes: [...unknown, ...providerModes.opencode] }),
+    { modeId: "build" },
+  );
+});
+
+test("an agent whose mode says nothing counts as one that asks before it acts", () => {
+  for (const current of [null, "gone", "a"]) {
+    const agent = { currentModeId: current, availableModes: [{ id: "a", label: "a" }] };
+    assert.deepEqual(handoffMode({ agent, sourceModes: [], targetModes: providerModes.claude }), { modeId: "default" });
+    assert.equal(handoffMode({ agent, sourceModes: [], targetModes: providerModes.codex }), null);
+  }
+});
+
+test("the agent's own mode list counts before the provider's, for a mode only the session has", () => {
+  const agent = { currentModeId: "review", availableModes: [{ id: "review", label: "review", colorTier: "planning" }] };
+  assert.deepEqual(handoffMode({ agent, sourceModes: [], targetModes: providerModes.claude }), { modeId: "plan" });
 });
